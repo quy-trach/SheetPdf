@@ -1,0 +1,71 @@
+# SheetPdf Execution Plan & Progress Tracker (`PLAN.md`)
+
+**Pacing Baseline:** ~1.5–2 hours/day (~10–12 hours/week), including ~20% schedule buffer.  
+**Estimated Time to `v1.0.0`:** ~9–10 weeks across 5 gated phases.
+
+---
+
+## 1. Milestone Summary
+
+| Phase | Target Version | Duration (incl. buffer) | Release Gate (Definition of Done) | Status |
+|---|---|---|---|---|
+| **Phase 0** — Foundation & Spec | `v0.0.1` | 3–4 days | `dotnet test` green, 0 external deps, `SPEC`/`ROADMAP`/`PLAN`, 3 real Excel Golden Samples | Completed |
+| **Phase 1** — Pure C# Excel Core | `v0.1.0` | 2.5 weeks (+3d buffer) | Golden `.xlsx` opens in Microsoft Excel with 0 Repair errors; live `SUM`/`COUNT`; Import passes 100% | Pending |
+| **Phase 2** — Pure C# PDF + Unicode | `v0.2.0` | 3 weeks (+4d buffer) | Multilingual PDF (VI + Traditional CN + EN) renders & copies cleanly in Chrome, Adobe, Foxit; < 200 KB | Pending |
+| **Phase 3** — Unified Excel $\rightarrow$ PDF Bridge | `v0.3.0` | 2 weeks (+3d buffer) | Single API emits `.xlsx` & `.pdf`; PDF matches $\ge 90\%$ of Excel A4 Print Preview | Pending |
+| **Phase 4** — NuGet, CI & Migration | `v1.0.0` | 1.5 weeks | Win+Linux CI green, benchmarks published, production ASP.NET Core validation, NuGet release | Pending |
+
+---
+
+## 2. Step-by-Step Checklist
+
+### Phase 0 — Foundation & Specification (`v0.0.1`)
+- [x] **Step 0.1:** Scaffold `SheetPdf.sln`, `src/SheetPdf` (`net10.0`, 0 deps), `tests/SheetPdf.Tests` (xUnit), `LICENSE`, `.gitignore`, zero-dependency architecture test.
+- [x] **Step 0.2:** Configure `.gitattributes`, `.editorconfig`, `Directory.Build.props` (`TreatWarningsAsErrors`, analyzers), `.github/workflows/ci.yml` (Win + Linux), clean local Git user config, update NuGet metadata, write `docs/SPEC.md`, `docs/ROADMAP.md`, `docs/PLAN.md`, and `README.md`.
+- [x] **Step 0.3:** Create and verify 3 real Microsoft Excel Golden Samples in `samples/golden/` (`01_invoice_vat.xlsx`, `02_report_multipage.xlsx`, `03_import_cases.xlsx`), sanitized with automated metadata hygiene tests.
+
+### Phase 1 — Pure C# Excel Core (`v0.1.0`)
+- [ ] **Step 1.1 (OpenXML Anatomy):** `ZipArchive` `.xlsx` package loader/saver, `workbook.xml`, `sharedStrings.xml` (ignoring `<rPh>`/`<phoneticPr>`), `styles.xml`, `sheet*.xml`.
+- [ ] **Step 1.2 (Blueprint, Single Values & Rich Text):** `SheetTemplate.Compile`, Cross-Run Text Mapping, native Number/Date/Bool preservation, `xml:space="preserve"`, `.SetCell`, `.ReplaceText`, `AllowSmartMarkers` (`&=...`).
+- [ ] **Step 1.3 (Table Row Repeating & Formula Safety):** `{{Items.Field}}` row duplication, coordinate + `mergeCells` + `Print_Area` + `drawing1.xml` shifting, formula expansion (`=C5*D5`, `=SUM(E5:E5)`), `calcChain.xml` removal + `fullCalcOnLoad="1"`.
+- [ ] **Step 1.4 (Formatters & Enterprise Import):** `date`, `number`, `currency`, `vi_words`, `en_words`, `ITemplateFormatter`; `ExcelImporter.Read<T>` returning `ImportResult<T>`, `HeaderRow`/`DataStartRow`, `ValidateHeaders`, leading-zero preservation, dual date parsing.
+
+### Phase 2 — Pure C# PDF Core + Multilingual Unicode (`v0.2.0`)
+- [ ] **Step 2.1 (PDF Binary Skeleton):** `%PDF-1.4`, Object ID manager, byte-exact `xref`, `trailer`, `ZLibStream` (`FlateDecode`), vector primitives & ASCII text.
+- [ ] **Step 2.2 (`.ttf`/`.ttc` Reader & Unicode):** Big-Endian table parser (`ttcf`, `head`, `hhea`, `maxp`, `hmtx`, `cmap` 4/12, `name`, `OS/2`), Unicode NFC normalization, `/CIDFontType2` + `/ToUnicode CMap`.
+- [ ] **Step 2.3 (Font Fallback & Subsetting):** Fallback chain (Latin/VI $\rightarrow$ CJK) + minimal `glyf`/`loca` subsetter with recursive composite glyph resolution.
+- [ ] **Step 2.4 (Images & Layout Engine):** JPEG (`DCTDecode`), PNG (RGB + `/SMask`), glyph-based word-wrap, multi-page table pagination, repeating headers, `Page X / Y`, zero trailing blank pages.
+
+### Phase 3 — Unified 2-in-1 Bridge (`v0.3.0`)
+- [ ] **Step 3.1 (Styles & Colors):** Full `styles.xml` + `theme1.xml` resolver (`RGB`, `Theme+Tint`, `Indexed`), borders, alignment, `wrapText`, `numFmt` formatting.
+- [ ] **Step 3.2 (Grid & PageSetup Bridge):** Column width & row height $\rightarrow$ `pt`, `mergeCells`, `drawing1.xml` images, `A4`, `Portrait`/`Landscape`, `FitToPagesWide = 1`, `printTitleRows`.
+- [ ] **Step 3.3 (Unified Pipeline & Mini Formula Evaluator):** End-to-end `.ToExcel()` / `.ToPdf()` with in-memory `SUM`, `COUNT`, `AVERAGE`, `+ - * /` evaluation.
+
+### Phase 4 — Packaging, CI & Production Migration (`v1.0.0`)
+- [ ] **Step 4.1:** English README polish, XML docs verification, benchmarks, GitHub Actions CI (Windows + Ubuntu Linux).
+- [ ] **Step 4.2:** Run real-world ASP.NET Core production integration & migration benchmark (replacing commercial Excel/PDF libraries, eliminating warmup & concurrency locks).
+- [ ] **Step 4.3:** Tag and publish `SheetPdf` `v1.0.0` to NuGet.org.
+
+---
+
+## 3. Schedule Slippage Playbook (Time-Box & Descope)
+
+If a phase exceeds its allocated buffer (3–4 days), **do not slip indefinitely**. Keep the core intact and defer secondary items to a patch release (`v0.x.1`):
+
+| Phase | Must Keep for Release | Defer to `v0.x.1` if Over Buffer |
+|---|---|---|
+| **Phase 1** | `{{...}}`, Rich Text, row repeat, `SUM` shifting, core Import (`HeaderRow`/`DataStartRow`) | `en_words`, `ValidateHeaders`, `drawing1.xml` anchor shifting |
+| **Phase 2** | PDF core, `.ttf`/`.ttc` reader, NFC, `/ToUnicode`, images, multi-page table layout | **Defer CJK Font Subsetting to `v0.2.1`** (ship `v0.2.0` with full Latin/Vietnamese font embedding first) |
+| **Phase 3** | `RGB`, `thin`/`medium` borders, `mergeCells`, `FitToPagesWide = 1`, `SUM`/`*` | Advanced `Theme+Tint`, rare borders (`double`/`dashDot`), exotic custom `numFmt` |
+
+---
+
+## 4. Risk Register & Mitigations
+
+| # | Technical Risk | Plan A (Prevention) | Plan B (Fallback / Recovery) |
+|---|---|---|---|
+| **1** | Microsoft Excel shows "Repair" dialog on generated `.xlsx` | Strictly enforce OOXML element ordering (`sheetData` $\rightarrow$ `mergeCells` $\rightarrow$ `pageMargins` $\rightarrow$ `pageSetup` $\rightarrow$ `drawing`), remove `calcChain.xml` and all its refs | Diff extracted XML parts against original Golden Sample; verify in real Excel after every step |
+| **2** | Adobe Acrobat rejects subsetted font (even if Chrome renders it) | Recursively include all component glyphs for TrueType composite glyphs (critical for Vietnamese accents) | Provide `SubsetFont = false` option for compact Latin fonts (<1 MB) while debugging font-specific quirks |
+| **3** | User supplies `.otf` (CFF) instead of TrueType (`.ttf`/`.ttc`) | Inspect 4-byte SFNT signature (`0x00010000`/`ttcf` vs `OTTO`) at load time | Throw descriptive exception guiding user to `.ttf`/`.ttc` (CFF tracked in `ROADMAP.md`) |
+| **4** | Direct `.ToPdf()` shows blank/`0` on formula cells | Implement in-memory Mini Formula Evaluator (`SUM`, `COUNT`, `AVERAGE`, `+ - * /`) in Step 3.3 | Retain existing cached `<v>` value for out-of-scope formulas |
+| **5** | Excel-to-PDF text clipping or horizontal overflow | Compute wrapped row height directly from font `hmtx` metrics + safe padding (`2–3pt`); default `FitToPagesWide = 1` | Expose `MinRowHeight` / cell padding tuning options in `PdfExportOptions` |

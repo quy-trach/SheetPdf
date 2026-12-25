@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+
+    <!-- NuGet Package Metadata -->
+    <PackageId>SheetPdf</PackageId>
+    <Version>0.0.1-alpha</Version>
+    <Authors>Quy Doan</Authors>
+    <Copyright>Copyright (c) 2026 Quy Doan</Copyright>
+    <Description>Zero-dependency pure C# (.NET 10) unified Excel (.xlsx) and PDF (ISO 32000) library with built-in TrueType (.ttf/.ttc) Unicode support.</Description>
+    <PackageTags>excel;xlsx;pdf;openxml;truetype;unicode;template;import;export;zero-dependency</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/quy-trach/SheetPdf</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/quy-trach/SheetPdf.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+    <InternalsVisibleTo Include="SheetPdf.Tests" />
+  </ItemGroup>
+
+</Project>

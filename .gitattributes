@@ -1,0 +1,32 @@
+# Normalize text files to LF across Windows, Linux, and macOS CI
+* text=auto eol=lf
+
+# Source & documentation files
+*.cs text eol=lf
+*.csproj text eol=lf
+*.sln text eol=crlf
+*.slnx text eol=lf
+*.props text eol=lf
+*.targets text eol=lf
+*.xml text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.editorconfig text eol=lf
+*.gitignore text eol=lf
+*.gitattributes text eol=lf
+
+# Binary assets (never alter line endings)
+*.xlsx binary
+*.xls binary
+*.pdf binary
+*.ttf binary
+*.ttc binary
+*.otf binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.bmp binary
+*.gif binary
+*.bin binary

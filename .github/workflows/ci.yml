@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, dev ]
+  pull_request:
+    branches: [ main, dev ]
+
+jobs:
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ windows-latest, ubuntu-latest ]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore SheetPdf.sln
+
+      - name: Build (Release)
+        run: dotnet build SheetPdf.sln --configuration Release --no-restore
+
+      - name: Run xUnit tests
+        run: dotnet test SheetPdf.sln --configuration Release --no-build --verbosity normal
+
+      - name: Verify NuGet package
+        run: dotnet pack src/SheetPdf/SheetPdf.csproj --configuration Release --no-build --output ./artifacts/nuget
