@@ -10,7 +10,7 @@
 | Phase | Target Version | Duration (incl. buffer) | Release Gate (Definition of Done) | Status |
 |---|---|---|---|---|
 | **Phase 0** — Foundation & Spec | `v0.0.1` | 3–4 days | `dotnet test` green, 0 external deps, `SPEC`/`ROADMAP`/`PLAN`, 3 real Excel Golden Samples | Completed |
-| **Phase 1** — Pure C# Excel Core | `v0.1.0` | 2.5 weeks (+3d buffer) | Golden `.xlsx` opens in Microsoft Excel with 0 Repair errors; live `SUM`/`COUNT`; Import passes 100% | Pending |
+| **Phase 1** — Pure C# Excel Core | `v0.1.0` | 2.5 weeks (+3d buffer) | Golden `.xlsx` opens in Microsoft Excel with 0 Repair errors; live `SUM`/`COUNT`; Import passes 100% | In Progress |
 | **Phase 2** — Pure C# PDF + Unicode | `v0.2.0` | 3 weeks (+4d buffer) | Multilingual PDF (VI + Traditional CN + EN) renders & copies cleanly in Chrome, Adobe, Foxit; < 200 KB | Pending |
 | **Phase 3** — Unified Excel $\rightarrow$ PDF Bridge | `v0.3.0` | 2 weeks (+3d buffer) | Single API emits `.xlsx` & `.pdf`; PDF matches $\ge 90\%$ of Excel A4 Print Preview | Pending |
 | **Phase 4** — NuGet, CI & Migration | `v1.0.0` | 1.5 weeks | Win+Linux CI green, benchmarks published, production ASP.NET Core validation, NuGet release | Pending |
@@ -25,7 +25,7 @@
 - [x] **Step 0.3:** Create and verify 3 real Microsoft Excel Golden Samples in `samples/golden/` (`01_invoice_vat.xlsx`, `02_report_multipage.xlsx`, `03_import_cases.xlsx`), sanitized with automated metadata hygiene tests.
 
 ### Phase 1 — Pure C# Excel Core (`v0.1.0`)
-- [ ] **Step 1.1 (OpenXML Anatomy):** `ZipArchive` `.xlsx` package loader/saver, `workbook.xml`, `sharedStrings.xml` (ignoring `<rPh>`/`<phoneticPr>`), `styles.xml`, `sheet*.xml`.
+- [x] **Step 1.1 (OpenXML Anatomy):** `ZipArchive` `.xlsx` package loader/saver, `workbook.xml`, `sharedStrings.xml` (ignoring `<rPh>`/`<phoneticPr>`), `styles.xml`, `sheet*.xml`.
 - [ ] **Step 1.2 (Blueprint, Single Values & Rich Text):** `SheetTemplate.Compile`, Cross-Run Text Mapping, native Number/Date/Bool preservation, `xml:space="preserve"`, `.SetCell`, `.ReplaceText`, `AllowSmartMarkers` (`&=...`).
 - [ ] **Step 1.3 (Table Row Repeating & Formula Safety):** `{{Items.Field}}` row duplication, coordinate + `mergeCells` + `Print_Area` + `drawing1.xml` shifting, formula expansion (`=C5*D5`, `=SUM(E5:E5)`), `calcChain.xml` removal + `fullCalcOnLoad="1"`.
 - [ ] **Step 1.4 (Formatters & Enterprise Import):** `date`, `number`, `currency`, `vi_words`, `en_words`, `ITemplateFormatter`; `ExcelImporter.Read<T>` returning `ImportResult<T>`, `HeaderRow`/`DataStartRow`, `ValidateHeaders`, leading-zero preservation, dual date parsing.
