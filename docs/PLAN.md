@@ -27,7 +27,7 @@
 ### Phase 1 — Pure C# Excel Core (`v0.1.0`)
 - [x] **Step 1.1 (OpenXML Anatomy):** `ZipArchive` `.xlsx` package loader/saver, `workbook.xml`, `sharedStrings.xml` (ignoring `<rPh>`/`<phoneticPr>`), `styles.xml`, `sheet*.xml`.
 - [x] **Step 1.2 (Blueprint, Single Values & Rich Text):** `SheetTemplate.Compile`, Cross-Run Text Mapping, native Number/Date/Bool preservation, `xml:space="preserve"`, `.SetCell`, `.ReplaceText`, `AllowSmartMarkers` (`&=...`).
-- [ ] **Step 1.3 (Table Row Repeating & Formula Safety):** `{{Items.Field}}` row duplication, coordinate + `mergeCells` + `Print_Area` + `drawing1.xml` shifting, formula expansion (`=C5*D5`, `=SUM(E5:E5)`), `calcChain.xml` removal + `fullCalcOnLoad="1"`.
+- [x] **Step 1.3 (Table Row Repeating & Formula Safety):** `{{Items.Field}}` row duplication, coordinate + `mergeCells` + `Print_Area` + `drawing1.xml` shifting, formula expansion (`=C5*D5`, `=SUM(E5:E5)`), `calcChain.xml` removal + `fullCalcOnLoad="1"`.
 - [ ] **Step 1.4 (Formatters & Enterprise Import):** `date`, `number`, `currency`, `vi_words`, `en_words`, `ITemplateFormatter`; `ExcelImporter.Read<T>` returning `ImportResult<T>`, `HeaderRow`/`DataStartRow`, `ValidateHeaders`, leading-zero preservation, dual date parsing.
 
 ### Phase 2 — Pure C# PDF Core + Multilingual Unicode (`v0.2.0`)
@@ -87,4 +87,6 @@ If a phase exceeds its allocated buffer (3–4 days), **do not slip indefinitely
 | `{{Field\|fmt:arg}}` & Aspose Smart Marker (`&=...`) token parser | `src/SheetPdf/Template/PlaceholderParser.cs` |
 | Cross-run `<r>` rich-text segment slicer & style-preserving replacer | `src/SheetPdf/Template/RichTextReplacer.cs` |
 | Sorted OOXML cell writer, native Number/OADate/Bool typing, `calcChain` cleanup | `src/SheetPdf/Template/WorksheetMutator.cs` |
+| Formula lexer/rewriter (`=D10*E10`, `=SUM(F10:F14)`, `Print_Area` shifting) | `src/SheetPdf/Template/FormulaShifter.cs` |
+| Repeating table row expander (`mergeCells`, `<dimension>`, `drawing*.xml` anchors) | `src/SheetPdf/Template/TableRowRepeater.cs` |
 | Public `SheetTemplate`, `CompiledSheetTemplate`, `RenderedWorkbook` | `src/SheetPdf/Template/SheetTemplate.cs` |

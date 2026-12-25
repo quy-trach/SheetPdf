@@ -71,7 +71,8 @@ internal static class DataBinder
         }
 
         string tail = path[(dotIndex + 1)..].Trim();
-        if (string.Equals(tail, "$index", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(tail, "$index", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(tail, "$value", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
@@ -82,8 +83,58 @@ internal static class DataBinder
             return false;
         }
 
-        return TryGetMember(rootModel, firstSegment, out object? rootValue) &&
-               IsRepeatingCollectionValue(rootValue);
+        if (TryGetMemberWithType(rootModel, firstSegment, out object? rootValue, out Type? declaredType))
+        {
+            if (IsRepeatingCollectionValue(rootValue))
+            {
+                return true;
+            }
+
+            if (rootValue is null && declaredType is not null && IsRepeatingCollectionType(declaredType))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static bool TryResolveRepeatingCollection(
+        object? rootModel,
+        string collectionName,
+        out List<object?> items,
+        out bool memberFound)
+    {
+        items = [];
+        memberFound = false;
+
+        if (rootModel is null || string.IsNullOrWhiteSpace(collectionName))
+        {
+            return false;
+        }
+
+        if (!TryGetMemberWithType(rootModel, collectionName, out object? rawCollection, out Type? declaredType))
+        {
+            return false;
+        }
+
+        memberFound = true;
+        if (rawCollection is null)
+        {
+            return declaredType is not null && IsRepeatingCollectionType(declaredType);
+        }
+
+        if (!IsRepeatingCollectionValue(rawCollection))
+        {
+            return false;
+        }
+
+        foreach (object? element in (IEnumerable)rawCollection)
+        {
+            items.Add(element);
+        }
+
+        return true;
     }
 
     public static bool IsRepeatingCollectionValue(object? candidate)
@@ -107,12 +158,37 @@ internal static class DataBinder
         return candidate is IEnumerable;
     }
 
-    public static bool TryGetMember(object target, string memberName, out object? value)
+    public static bool IsRepeatingCollectionType(Type type)
     {
+        if (type == typeof(object) || type == typeof(string) || type == typeof(byte[]))
+        {
+            return false;
+        }
+
+        if (typeof(IDictionary).IsAssignableFrom(type) || IsGenericReadOnlyDictionary(type))
+        {
+            return false;
+        }
+
+        return typeof(IEnumerable).IsAssignableFrom(type);
+    }
+
+    public static bool TryGetMember(object target, string memberName, out object? value) =>
+        TryGetMemberWithType(target, memberName, out value, out _);
+
+    private static bool TryGetMemberWithType(
+        object target,
+        string memberName,
+        out object? value,
+        out Type? declaredType)
+    {
+        declaredType = null;
+
         if (target is IDictionary<string, object?> typedDict)
         {
             if (typedDict.TryGetValue(memberName, out value))
             {
+                declaredType = value?.GetType();
                 return true;
             }
 
@@ -121,6 +197,7 @@ internal static class DataBinder
                 if (string.Equals(kvp.Key, memberName, StringComparison.OrdinalIgnoreCase))
                 {
                     value = kvp.Value;
+                    declaredType = value?.GetType();
                     return true;
                 }
             }
@@ -134,6 +211,7 @@ internal static class DataBinder
             if (nonGenericDict.Contains(memberName))
             {
                 value = nonGenericDict[memberName];
+                declaredType = value?.GetType();
                 return true;
             }
 
@@ -143,6 +221,7 @@ internal static class DataBinder
                     string.Equals(keyStr, memberName, StringComparison.OrdinalIgnoreCase))
                 {
                     value = entry.Value;
+                    declaredType = value?.GetType();
                     return true;
                 }
             }
@@ -154,12 +233,15 @@ internal static class DataBinder
         Type type = target.GetType();
         if (IsGenericReadOnlyDictionary(type))
         {
-            return TryReadFromGenericDictionaryReflection(target, memberName, out value);
+            bool ok = TryReadFromGenericDictionaryReflection(target, memberName, out value);
+            declaredType = value?.GetType();
+            return ok;
         }
 
         Dictionary<string, PropertyInfo> map = PropertyCache.GetOrAdd(type, BuildPropertyMap);
         if (map.TryGetValue(memberName, out PropertyInfo? prop))
         {
+            declaredType = prop.PropertyType;
             value = prop.GetValue(target);
             return true;
         }

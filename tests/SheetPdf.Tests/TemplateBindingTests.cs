@@ -109,9 +109,10 @@ public sealed class TemplateBindingTests
         Assert.Equal("Trần Thị Bình", cells[CellAddress.Parse("C16")].RawText);
         Assert.Equal("Lê Hoàng Nam", cells[CellAddress.Parse("E16")].RawText);
 
-        // Repeating table row placeholders untouched until Step 1.3 row repeater
-        Assert.Equal("{{Items.$index}}", cells[CellAddress.Parse("A10")].RawText);
-        Assert.Equal("{{Items.Description}}", cells[CellAddress.Parse("B10")].RawText);
+        // Repeating table row (1 item -> delta = 0) populated with native 1-based index and item text
+        Assert.Equal(OpenXmlCellKind.Number, cells[CellAddress.Parse("A10")].Kind);
+        Assert.Equal(1d, cells[CellAddress.Parse("A10")].NumericValue);
+        Assert.Equal("Switch Core 24-Port", cells[CellAddress.Parse("B10")].RawText);
     }
 
     [Fact]

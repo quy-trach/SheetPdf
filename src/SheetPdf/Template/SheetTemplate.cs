@@ -252,9 +252,44 @@ public sealed class RenderedWorkbook
 
     internal void BindModel(object? data)
     {
+        List<RowShiftOperation> allShiftOps = [];
+
         foreach (WorksheetDescriptor sheet in GetTargetWorksheets())
         {
-            BindScalarCellsInSheet(sheet, data);
+            XDocument sheetDoc = GetOrLoadSheetDoc(sheet);
+            HashSet<XElement> processedTableRows = new(ReferenceEqualityComparer.Instance);
+            List<RowShiftOperation> sheetOps = TableRowRepeater.ExpandWorksheetTables(
+                _package,
+                sheet,
+                sheetDoc,
+                data,
+                _options,
+                _workbook.SharedStrings,
+                _workbook.Styles,
+                _stylesDoc,
+                _derivedDateStyles,
+                processedTableRows,
+                ref _stylesDirty,
+                out bool tableModified);
+
+            if (tableModified)
+            {
+                _dirtySheetDocs[sheet.PartPath] = sheetDoc;
+                _valuesModified = true;
+                allShiftOps.AddRange(sheetOps);
+            }
+
+            BindScalarCellsInSheet(sheet, sheetDoc, data, processedTableRows);
+        }
+
+        if (allShiftOps.Count > 0)
+        {
+            TableRowRepeater.ApplyWorkbookAndCrossSheetUpdates(
+                _package,
+                _workbook,
+                _dirtySheetDocs,
+                allShiftOps,
+                _options.EmptyCollectionBehavior);
         }
     }
 
@@ -282,9 +317,12 @@ public sealed class RenderedWorkbook
         return this;
     }
 
-    private void BindScalarCellsInSheet(WorksheetDescriptor sheet, object? data)
+    private void BindScalarCellsInSheet(
+        WorksheetDescriptor sheet,
+        XDocument doc,
+        object? data,
+        HashSet<XElement> skipRows)
     {
-        XDocument doc = GetOrLoadSheetDoc(sheet);
         XElement? root = doc.Root;
         if (root is null)
         {
@@ -301,6 +339,11 @@ public sealed class RenderedWorkbook
         bool sheetModified = false;
         foreach (XElement rowEl in sheetData.Elements(ns + "row"))
         {
+            if (skipRows.Contains(rowEl))
+            {
+                continue;
+            }
+
             foreach (XElement cellEl in rowEl.Elements(ns + "c"))
             {
                 if (!TryReadTextItemFromCell(cellEl, ns, out SharedStringItem? sourceItem) || sourceItem is null)
