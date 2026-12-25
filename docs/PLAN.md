@@ -26,7 +26,7 @@
 
 ### Phase 1 — Pure C# Excel Core (`v0.1.0`)
 - [x] **Step 1.1 (OpenXML Anatomy):** `ZipArchive` `.xlsx` package loader/saver, `workbook.xml`, `sharedStrings.xml` (ignoring `<rPh>`/`<phoneticPr>`), `styles.xml`, `sheet*.xml`.
-- [ ] **Step 1.2 (Blueprint, Single Values & Rich Text):** `SheetTemplate.Compile`, Cross-Run Text Mapping, native Number/Date/Bool preservation, `xml:space="preserve"`, `.SetCell`, `.ReplaceText`, `AllowSmartMarkers` (`&=...`).
+- [x] **Step 1.2 (Blueprint, Single Values & Rich Text):** `SheetTemplate.Compile`, Cross-Run Text Mapping, native Number/Date/Bool preservation, `xml:space="preserve"`, `.SetCell`, `.ReplaceText`, `AllowSmartMarkers` (`&=...`).
 - [ ] **Step 1.3 (Table Row Repeating & Formula Safety):** `{{Items.Field}}` row duplication, coordinate + `mergeCells` + `Print_Area` + `drawing1.xml` shifting, formula expansion (`=C5*D5`, `=SUM(E5:E5)`), `calcChain.xml` removal + `fullCalcOnLoad="1"`.
 - [ ] **Step 1.4 (Formatters & Enterprise Import):** `date`, `number`, `currency`, `vi_words`, `en_words`, `ITemplateFormatter`; `ExcelImporter.Read<T>` returning `ImportResult<T>`, `HeaderRow`/`DataStartRow`, `ValidateHeaders`, leading-zero preservation, dual date parsing.
 
@@ -69,3 +69,22 @@ If a phase exceeds its allocated buffer (3–4 days), **do not slip indefinitely
 | **3** | User supplies `.otf` (CFF) instead of TrueType (`.ttf`/`.ttc`) | Inspect 4-byte SFNT signature (`0x00010000`/`ttcf` vs `OTTO`) at load time | Throw descriptive exception guiding user to `.ttf`/`.ttc` (CFF tracked in `ROADMAP.md`) |
 | **4** | Direct `.ToPdf()` shows blank/`0` on formula cells | Implement in-memory Mini Formula Evaluator (`SUM`, `COUNT`, `AVERAGE`, `+ - * /`) in Step 3.3 | Retain existing cached `<v>` value for out-of-scope formulas |
 | **5** | Excel-to-PDF text clipping or horizontal overflow | Compute wrapped row height directly from font `hmtx` metrics + safe padding (`2–3pt`); default `FitToPagesWide = 1` | Expose `MinRowHeight` / cell padding tuning options in `PdfExportOptions` |
+
+---
+
+## 5. Codebase Module Map (Fast Navigation Index)
+
+| Area / Responsibility | Source File |
+|---|---|
+| Public assembly metadata | `src/SheetPdf/SheetPdfInfo.cs` |
+| 1-based Excel cell coordinates & ranges (`$A$10`, `A1:F16`) | `src/SheetPdf/OpenXml/CellAddress.cs`, `CellRange.cs` |
+| `.xlsx` ZIP package I/O, Zip-Bomb & XML XXE guards, `.rels` & `[Content_Types]` | `src/SheetPdf/OpenXml/XlsxPackage.cs`, `OpenXmlNamespaces.cs` |
+| `sharedStrings.xml` plain & `<r>` rich-text reader/writer (`<rPh>` filtering) | `src/SheetPdf/OpenXml/SharedStringTable.cs` |
+| `styles.xml` number/date format & `<cellStyleXfs>` inheritance resolver | `src/SheetPdf/OpenXml/StyleSheetInfo.cs` |
+| Workbook sheet discovery (`VisibleWorksheets`) & typed cell value parser | `src/SheetPdf/OpenXml/WorkbookStructure.cs` |
+| Public template options, `ITemplateFormatter`, built-in `date`/`number` | `src/SheetPdf/Template/TemplateOptions.cs`, `BuiltInFormatters.cs` |
+| Reflection-cached POCO / record / anonymous / dictionary path resolver | `src/SheetPdf/Template/DataBinder.cs` |
+| `{{Field\|fmt:arg}}` & Aspose Smart Marker (`&=...`) token parser | `src/SheetPdf/Template/PlaceholderParser.cs` |
+| Cross-run `<r>` rich-text segment slicer & style-preserving replacer | `src/SheetPdf/Template/RichTextReplacer.cs` |
+| Sorted OOXML cell writer, native Number/OADate/Bool typing, `calcChain` cleanup | `src/SheetPdf/Template/WorksheetMutator.cs` |
+| Public `SheetTemplate`, `CompiledSheetTemplate`, `RenderedWorkbook` | `src/SheetPdf/Template/SheetTemplate.cs` |
