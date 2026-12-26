@@ -29,6 +29,7 @@
 - [x] **Step 1.2 (Blueprint, Single Values & Rich Text):** `SheetTemplate.Compile`, Cross-Run Text Mapping, native Number/Date/Bool preservation, `xml:space="preserve"`, `.SetCell`, `.ReplaceText`, `AllowSmartMarkers` (`&=...`).
 - [x] **Step 1.3 (Table Row Repeating & Formula Safety):** `{{Items.Field}}` row duplication, coordinate + `mergeCells` + `Print_Area` + `drawing1.xml` shifting, formula expansion (`=C5*D5`, `=SUM(E5:E5)`), `calcChain.xml` removal + `fullCalcOnLoad="1"`.
 - [x] **Step 1.4 (Formatters & Enterprise Import):** `date`, `number`, `currency`, `vi_words`, `en_words`, `ITemplateFormatter`; `ExcelImporter.Read<T>` returning `ImportResult<T>`, `HeaderRow`/`DataStartRow`, `ValidateHeaders`, leading-zero preservation, dual date parsing.
+- [x] **Step 1.5 (Template-Free Code-First Excel Export):** `ExcelExporter.Write<T>` & `WriteSheets` (`filePath`/`Stream`/`byte[]`), shared `[ExcelColumn]` metadata, automatic CJK/Vietnamese column auto-fit, styled header + thin grid borders, frozen header pane, AutoFilter, native Number/OADate/Text typing.
 
 ### Phase 2 — Pure C# PDF Core + Multilingual Unicode (`v0.2.0`)
 - [ ] **Step 2.1 (PDF Binary Skeleton):** `%PDF-1.4`, Object ID manager, byte-exact `xref`, `trailer`, `ZLibStream` (`FlateDecode`), vector primitives & ASCII text.
@@ -91,3 +92,4 @@ If a phase exceeds its allocated buffer (3–4 days), **do not slip indefinitely
 | Repeating table row expander (`mergeCells`, `<dimension>`, `drawing*.xml` anchors) | `src/SheetPdf/Template/TableRowRepeater.cs` |
 | Public `SheetTemplate`, `CompiledSheetTemplate`, `RenderedWorkbook` | `src/SheetPdf/Template/SheetTemplate.cs` |
 | Enterprise `.xlsx` importer (`[ExcelColumn]`, `ExcelImportOptions`, `ImportResult<T>`) | `src/SheetPdf/Import/ExcelColumnAttribute.cs`, `ExcelImportOptions.cs`, `ImportResult.cs`, `ExcelImporter.cs` |
+| Template-free code-first `.xlsx` exporter (`ExcelExporter`, `ExcelExportOptions`, `ExcelSheetData`) | `src/SheetPdf/Export/ExcelExporter.cs`, `ExcelExportOptions.cs`, `ExcelSheetData.cs` |
