@@ -1,0 +1,249 @@
+using System.Globalization;
+using System.Text;
+using SheetPdf.Pdf;
+
+namespace SheetPdf;
+
+/// <summary>
+/// Pure C# ISO 32000-1 (<c>%PDF-1.4</c>) PDF document builder supporting multi-page layouts,
+/// vector drawing primitives, <c>/FlateDecode</c> stream compression, and exact byte-offset cross-reference tables.
+/// </summary>
+public sealed class PdfDocument
+{
+    private readonly List<PdfPageCanvas> _pages = [];
+
+    /// <summary>
+    /// Gets the document metadata written to the PDF <c>/Info</c> dictionary.
+    /// </summary>
+    public PdfMetadata Metadata { get; } = new();
+
+    /// <summary>
+    /// Gets or sets a value indicating whether page content streams are compressed with <c>/FlateDecode</c> (zlib).
+    /// Defaults to <see langword="true"/>.
+    /// </summary>
+    public bool CompressStreams { get; set; } = true;
+
+    /// <summary>
+    /// Gets the pages added to this document in order.
+    /// </summary>
+    public IReadOnlyList<PdfPageCanvas> Pages => _pages;
+
+    /// <summary>
+    /// Creates a new <see cref="PdfDocument"/> and configures it using the provided builder callback.
+    /// </summary>
+    /// <param name="configure">Callback invoked to add pages and draw document content.</param>
+    /// <returns>The constructed <see cref="PdfDocument"/> ready to save.</returns>
+    public static PdfDocument Create(Action<PdfDocument> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+
+        var document = new PdfDocument();
+        configure(document);
+        return document;
+    }
+
+    /// <summary>
+    /// Appends a new page using a standard paper size and orientation.
+    /// </summary>
+    public PdfPageCanvas AddPage(
+        PaperSize paperSize = PaperSize.A4,
+        PageOrientation orientation = PageOrientation.Portrait)
+        => AddPage(PdfSize.FromPaperSize(paperSize, orientation));
+
+    /// <summary>
+    /// Appends a new page with explicit dimensions in PDF points.
+    /// </summary>
+    public PdfPageCanvas AddPage(PdfSize size)
+    {
+        var page = new PdfPageCanvas(size);
+        _pages.Add(page);
+        return page;
+    }
+
+    /// <summary>
+    /// Serializes the PDF document to a file path on disk, creating parent directories if needed.
+    /// </summary>
+    public void Save(string filePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        ValidateBeforeSave();
+
+        string? directory = Path.GetDirectoryName(Path.GetFullPath(filePath));
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        using var fs = new FileStream(filePath, FileMode.Create, FileAccess.Write, FileShare.None);
+        Save(fs);
+    }
+
+    /// <summary>
+    /// Serializes the PDF document to a byte array in memory.
+    /// </summary>
+    public byte[] ToBytes()
+    {
+        using var ms = new MemoryStream();
+        Save(ms);
+        return ms.ToArray();
+    }
+
+    /// <summary>
+    /// Serializes the PDF document directly to <paramref name="stream"/>.
+    /// Supports non-seekable streams such as HTTP response bodies.
+    /// </summary>
+    public void Save(Stream stream)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        ValidateBeforeSave();
+
+        var writer = new PdfWriter();
+
+        // Reserve core root objects: 1 = Catalog, 2 = Pages tree.
+        int catalogId = writer.AllocateObjectId();
+        int pagesId = writer.AllocateObjectId();
+
+        // Emit shared Standard-14 font dictionaries (deduplicated and deterministically ordered across all pages).
+        var standardFontObjectIds = new Dictionary<PdfStandardFont, int>();
+        foreach (PdfPageCanvas page in _pages)
+        {
+            foreach (PdfStandardFont font in page.UsedStandardFonts.OrderBy(static f => (int)f))
+            {
+                if (!standardFontObjectIds.ContainsKey(font))
+                {
+                    string baseFont = PdfStandardFontMetrics.GetBaseFontName(font);
+                    string fontDict = string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"<< /Type /Font /Subtype /Type1 /BaseFont /{baseFont} /Encoding /WinAnsiEncoding >>");
+                    standardFontObjectIds[font] = writer.AddObject(fontDict);
+                }
+            }
+        }
+
+        // Emit each page and its content stream.
+        var pageObjectIds = new List<int>(_pages.Count);
+        foreach (PdfPageCanvas page in _pages)
+        {
+            byte[] contentBytes = page.GetContentBytes();
+            int contentId = writer.AddStreamObject(
+                extraDictionaryEntries: null,
+                payload: contentBytes,
+                compress: CompressStreams);
+
+            string resources = BuildPageResources(page, standardFontObjectIds);
+            string mediaBox = string.Create(
+                CultureInfo.InvariantCulture,
+                $"[0 0 {PdfFormatting.FormatNumber(page.Width)} {PdfFormatting.FormatNumber(page.Height)}]");
+
+            string pageDict = string.Create(
+                CultureInfo.InvariantCulture,
+                $"<< /Type /Page /Parent {pagesId} 0 R /MediaBox {mediaBox} /Resources {resources} /Contents {contentId} 0 R >>");
+
+            pageObjectIds.Add(writer.AddObject(pageDict));
+        }
+
+        // Populate Catalog and Pages objects.
+        writer.SetObject(catalogId, string.Create(CultureInfo.InvariantCulture, $"<< /Type /Catalog /Pages {pagesId} 0 R >>"));
+
+        var kids = new StringBuilder();
+        kids.Append('[');
+        for (int i = 0; i < pageObjectIds.Count; i++)
+        {
+            if (i > 0)
+            {
+                kids.Append(' ');
+            }
+
+            kids.Append(pageObjectIds[i].ToString(CultureInfo.InvariantCulture));
+            kids.Append(" 0 R");
+        }
+
+        kids.Append(']');
+
+        writer.SetObject(
+            pagesId,
+            string.Create(CultureInfo.InvariantCulture, $"<< /Type /Pages /Kids {kids} /Count {pageObjectIds.Count} >>"));
+
+        int? infoId = TryEmitMetadataObject(writer, Metadata);
+        writer.WriteTo(stream, catalogId, infoId);
+    }
+
+    private void ValidateBeforeSave()
+    {
+        if (_pages.Count == 0)
+        {
+            throw new InvalidOperationException("A PDF document must contain at least one page before saving.");
+        }
+
+        for (int i = 0; i < _pages.Count; i++)
+        {
+            if (_pages[i].GraphicsStateDepth != 0)
+            {
+                throw new InvalidOperationException(
+                    $"Page {i + 1} has {_pages[i].GraphicsStateDepth} unclosed SaveState() call(s). Every SaveState() must be paired with RestoreState().");
+            }
+        }
+    }
+
+    private static string BuildPageResources(
+        PdfPageCanvas page,
+        Dictionary<PdfStandardFont, int> standardFontObjectIds)
+    {
+        if (page.UsedStandardFonts.Count == 0)
+        {
+            return "<< >>";
+        }
+
+        var orderedFonts = page.UsedStandardFonts.OrderBy(static f => (int)f);
+        var sb = new StringBuilder();
+        sb.Append("<< /Font <<");
+
+        foreach (PdfStandardFont font in orderedFonts)
+        {
+            string resName = PdfStandardFontMetrics.GetResourceName(font);
+            int objId = standardFontObjectIds[font];
+            sb.AppendFormat(CultureInfo.InvariantCulture, " /{0} {1} 0 R", resName, objId);
+        }
+
+        sb.Append(" >> >>");
+        return sb.ToString();
+    }
+
+    private static int? TryEmitMetadataObject(PdfWriter writer, PdfMetadata metadata)
+    {
+        var entries = new StringBuilder();
+
+        AppendMetadataText(entries, "Title", metadata.Title);
+        AppendMetadataText(entries, "Author", metadata.Author);
+        AppendMetadataText(entries, "Subject", metadata.Subject);
+        AppendMetadataText(entries, "Keywords", metadata.Keywords);
+        AppendMetadataText(entries, "Creator", metadata.Creator);
+        AppendMetadataText(entries, "Producer", metadata.Producer);
+
+        if (metadata.CreationDate.HasValue)
+        {
+            entries.Append(" /CreationDate ");
+            entries.Append(PdfFormatting.FormatPdfDate(metadata.CreationDate.Value));
+        }
+
+        if (entries.Length == 0)
+        {
+            return null;
+        }
+
+        return writer.AddObject(string.Create(CultureInfo.InvariantCulture, $"<<{entries} >>"));
+    }
+
+    private static void AppendMetadataText(StringBuilder sb, string key, string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return;
+        }
+
+        sb.Append(" /");
+        sb.Append(key);
+        sb.Append(' ');
+        sb.Append(PdfFormatting.FormatTextString(value));
+    }
+}
