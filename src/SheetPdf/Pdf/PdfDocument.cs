@@ -163,6 +163,19 @@ public sealed class PdfDocument
                 SubsetFonts);
         }
 
+        // Deduplicate images across all pages so shared logos/signatures are embedded once.
+        var imageObjectIds = new Dictionary<PdfImage, int>(ReferenceEqualityComparer.Instance);
+        foreach (PdfPageCanvas page in _pages)
+        {
+            foreach (PdfImage image in page.UsedImages)
+            {
+                if (!imageObjectIds.ContainsKey(image))
+                {
+                    imageObjectIds[image] = EmbedImage(writer, image, CompressStreams);
+                }
+            }
+        }
+
         // Emit each page and its content stream.
         var pageObjectIds = new List<int>(_pages.Count);
         foreach (PdfPageCanvas page in _pages)
@@ -173,7 +186,7 @@ public sealed class PdfDocument
                 payload: contentBytes,
                 compress: CompressStreams);
 
-            string resources = BuildPageResources(page, standardFontObjectIds, trueTypeFontObjectIds);
+            string resources = BuildPageResources(page, standardFontObjectIds, trueTypeFontObjectIds, imageObjectIds);
             string mediaBox = string.Create(
                 CultureInfo.InvariantCulture,
                 $"[0 0 {PdfFormatting.FormatNumber(page.Width)} {PdfFormatting.FormatNumber(page.Height)}]");
@@ -228,34 +241,95 @@ public sealed class PdfDocument
         }
     }
 
+    private static int EmbedImage(PdfWriter writer, PdfImage image, bool compressStreams)
+    {
+        DecodedPdfImage decoded = image.Decoded;
+        string colorSpace = decoded.ColorSpace switch
+        {
+            PdfImageColorSpace.DeviceGray => "DeviceGray",
+            PdfImageColorSpace.DeviceRGB => "DeviceRGB",
+            PdfImageColorSpace.DeviceCMYK => "DeviceCMYK",
+            _ => "DeviceRGB"
+        };
+
+        if (decoded.Format == PdfImageFormat.Jpeg)
+        {
+            string decodeArray = decoded.InvertCmykDecode ? " /Decode [1 0 1 0 1 0 1 0]" : string.Empty;
+            string jpegDict = string.Create(
+                CultureInfo.InvariantCulture,
+                $"/Type /XObject /Subtype /Image /Width {decoded.Width} /Height {decoded.Height} /ColorSpace /{colorSpace} /BitsPerComponent {decoded.BitsPerComponent}{decodeArray} /Filter /DCTDecode");
+            return writer.AddStreamObject(jpegDict, decoded.ColorPayload, compress: false);
+        }
+
+        string smaskEntry = string.Empty;
+        if (decoded.AlphaMaskPayload is not null)
+        {
+            string smaskDict = string.Create(
+                CultureInfo.InvariantCulture,
+                $"/Type /XObject /Subtype /Image /Width {decoded.Width} /Height {decoded.Height} /ColorSpace /DeviceGray /BitsPerComponent 8");
+            int smaskId = writer.AddStreamObject(smaskDict, decoded.AlphaMaskPayload, compress: compressStreams);
+            smaskEntry = string.Create(CultureInfo.InvariantCulture, $" /SMask {smaskId} 0 R");
+        }
+
+        string pngDict = string.Create(
+            CultureInfo.InvariantCulture,
+            $"/Type /XObject /Subtype /Image /Width {decoded.Width} /Height {decoded.Height} /ColorSpace /{colorSpace} /BitsPerComponent {decoded.BitsPerComponent}{smaskEntry}");
+        return writer.AddStreamObject(pngDict, decoded.ColorPayload, compress: compressStreams);
+    }
+
     private static string BuildPageResources(
         PdfPageCanvas page,
         Dictionary<PdfStandardFont, int> standardFontObjectIds,
-        Dictionary<PdfFont, int> trueTypeFontObjectIds)
+        Dictionary<PdfFont, int> trueTypeFontObjectIds,
+        Dictionary<PdfImage, int> imageObjectIds)
     {
-        if (page.UsedStandardFonts.Count == 0 && page.UsedTrueTypeFonts.Count == 0)
+        bool hasFonts = page.UsedStandardFonts.Count > 0 || page.UsedTrueTypeFonts.Count > 0;
+        bool hasImages = page.UsedImages.Count > 0;
+
+        if (!hasFonts && !hasImages)
         {
             return "<< >>";
         }
 
         var sb = new StringBuilder();
-        sb.Append("<< /Font <<");
+        sb.Append("<<");
 
-        foreach (PdfStandardFont font in page.UsedStandardFonts.OrderBy(static f => (int)f))
+        if (hasFonts)
         {
-            string resName = PdfStandardFontMetrics.GetResourceName(font);
-            int objId = standardFontObjectIds[font];
-            sb.AppendFormat(CultureInfo.InvariantCulture, " /{0} {1} 0 R", resName, objId);
+            sb.Append(" /Font <<");
+
+            foreach (PdfStandardFont font in page.UsedStandardFonts.OrderBy(static f => (int)f))
+            {
+                string resName = PdfStandardFontMetrics.GetResourceName(font);
+                int objId = standardFontObjectIds[font];
+                sb.AppendFormat(CultureInfo.InvariantCulture, " /{0} {1} 0 R", resName, objId);
+            }
+
+            foreach (PdfFont font in page.UsedTrueTypeFonts)
+            {
+                string resName = page.GetTrueTypeFontResourceName(font);
+                int objId = trueTypeFontObjectIds[font];
+                sb.AppendFormat(CultureInfo.InvariantCulture, " /{0} {1} 0 R", resName, objId);
+            }
+
+            sb.Append(" >>");
         }
 
-        foreach (PdfFont font in page.UsedTrueTypeFonts)
+        if (hasImages)
         {
-            string resName = page.GetTrueTypeFontResourceName(font);
-            int objId = trueTypeFontObjectIds[font];
-            sb.AppendFormat(CultureInfo.InvariantCulture, " /{0} {1} 0 R", resName, objId);
+            sb.Append(" /XObject <<");
+
+            foreach (PdfImage image in page.UsedImages)
+            {
+                string resName = page.GetImageResourceName(image);
+                int objId = imageObjectIds[image];
+                sb.AppendFormat(CultureInfo.InvariantCulture, " /{0} {1} 0 R", resName, objId);
+            }
+
+            sb.Append(" >>");
         }
 
-        sb.Append(" >> >>");
+        sb.Append(" >>");
         return sb.ToString();
     }
 

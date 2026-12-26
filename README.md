@@ -2,7 +2,7 @@
 
 **Zero-dependency, pure C# (.NET 10) unified Excel (`.xlsx`) & PDF (`ISO 32000`) library — MIT Licensed forever.**
 
-> **Status:** `v0.1.0-alpha` (Active Development — Phase 1 Excel Core Complete; Phase 2 PDF Engine Next). See [`docs/PLAN.md`](docs/PLAN.md) for current milestone progress.
+> **Status:** `v0.2.0-alpha` (Active Development — Phase 1 Pure C# Excel Core & Phase 2 Pure C# PDF + Unicode Core Complete; Phase 3 Excel-to-PDF Bridge Next). See [`docs/PLAN.md`](docs/PLAN.md) for current milestone progress.
 
 ---
 
