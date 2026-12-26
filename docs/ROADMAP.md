@@ -19,6 +19,7 @@ SheetPdf follows a strict **Scope Firewall**: excel at the core **80% of real-wo
 - 1-row-per-item table repeating, merge shifting, formula shifting & `SUM`/`COUNT` range expansion, `calcChain.xml` cleanup
 - Built-in formatters (`date`, `number`, `currency`, `vi_words`, `en_words`) & `ITemplateFormatter`
 - Enterprise `ExcelImporter.Read<T>` with multi-row headers, `DataStartRow`, header validation, leading-zero safety, and structured `ImportResult<T>`
+- Template-free code-first `ExcelExporter.Write<T>` & multi-sheet `WriteSheets` (auto-fit columns, styled headers, freeze pane, AutoFilter, native Excel types)
 
 ### `v0.2.0` — Phase 2: Pure C# PDF Engine + Multilingual TrueType Unicode
 - ISO 32000 `%PDF-1.4` writer, `xref`, `FlateDecode` (`ZLibStream`)

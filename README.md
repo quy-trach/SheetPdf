@@ -36,7 +36,10 @@ rendered.ToPdf("invoice_out.pdf", new PdfExportOptions
     FitToPagesWide = true
 });
 
-// 2. Enterprise Excel Import
+// 2. Template-free 1-line Excel Export (POCOs, records, or dictionaries)
+ExcelExporter.Write(orders, "orders.xlsx");
+
+// 3. Enterprise Excel Import
 var imported = ExcelImporter.Read<LeaveRow>("upload.xlsx", new ExcelImportOptions
 {
     HeaderRow = 2,

@@ -128,6 +128,10 @@ Designed for real multi-row enterprise upload templates (bilingual headers + sam
 - **Date Parsing:** Transparently handles both Excel numeric OADate serial values and formatted date strings (`yyyy/MM/dd`, `dd/MM/yyyy`, ISO `yyyy-MM-dd`).
 - **Non-Throwing Structured Diagnostics:** `ImportResult<T>` returns valid `Rows` plus per-cell `Errors` containing `RowNumber`, `ColumnName`, `CellAddress`, `RawValue`, and `Message`.
 
+### 4.1 Template-Free Code-First Excel Export (`v0.1.0`)
+- `ExcelExporter.Write<T>(rows, filePath/stream)` & `WriteToBytes<T>(rows)` plus multi-sheet `ExcelExporter.WriteSheets(...)` generate valid `.xlsx` workbooks directly from POCOs, records, anonymous objects, or dictionaries with zero template file required.
+- Reuses `[ExcelColumn]` metadata (`Name`, `ColumnIndex`, `DateFormat`, `Ignore`), auto-fits columns (accounting for wide CJK glyphs), preserves leading-zero strings via `@` text format (`numFmtId="49"`), applies clean enterprise header/border styling, freezes Row 1, and enables AutoFilter.
+
 ---
 
 ## 5. Pure C# PDF & TrueType Unicode Specification (`v0.2.0`)
