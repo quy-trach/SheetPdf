@@ -13,6 +13,9 @@ public sealed class PdfPageCanvas
 {
     private readonly StringBuilder _content = new(512);
     private readonly HashSet<PdfStandardFont> _usedStandardFonts = [];
+    private readonly List<PdfFont> _usedTrueTypeFonts = [];
+    private readonly Dictionary<PdfFont, string> _trueTypeFontResourceNames = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<PdfFont, Dictionary<ushort, int>> _usedGlyphsByFont = new(ReferenceEqualityComparer.Instance);
     private readonly Stack<GraphicsState> _stateStack = new();
     private GraphicsState _state = GraphicsState.Default;
 
@@ -39,6 +42,12 @@ public sealed class PdfPageCanvas
     internal int GraphicsStateDepth => _stateStack.Count;
 
     internal IReadOnlyCollection<PdfStandardFont> UsedStandardFonts => _usedStandardFonts;
+
+    internal IReadOnlyList<PdfFont> UsedTrueTypeFonts => _usedTrueTypeFonts;
+
+    internal string GetTrueTypeFontResourceName(PdfFont font) => _trueTypeFontResourceNames[font];
+
+    internal IReadOnlyDictionary<ushort, int> GetUsedGlyphs(PdfFont font) => _usedGlyphsByFont[font];
 
     /// <summary>
     /// Pushes the current PDF graphics state onto the stack (<c>q</c>).
@@ -279,6 +288,101 @@ public sealed class PdfPageCanvas
     }
 
     /// <summary>
+    /// Draws single-line Unicode text using an embedded TrueType (<c>.ttf</c>/<c>.ttc</c>) <see cref="PdfFont"/>
+    /// at the specified left edge and baseline Y coordinate (measured downward from the top of the page).
+    /// Applies Unicode NFC normalization automatically for Vietnamese and multilingual scripts.
+    /// </summary>
+    public void DrawText(
+        string text,
+        double x,
+        double baselineY,
+        double fontSize,
+        PdfFont font,
+        PdfColor? color = null)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(font);
+        ValidateCoordinate(x, nameof(x));
+        ValidateCoordinate(baselineY, nameof(baselineY));
+        ValidatePositive(fontSize, nameof(fontSize));
+
+        if (text.Length == 0)
+        {
+            return;
+        }
+
+        string normalized = PdfFont.NormalizeSingleLineText(text);
+        if (normalized.Length == 0)
+        {
+            return;
+        }
+
+        (string resourceName, Dictionary<ushort, int> usedGlyphs) = RegisterTrueTypeFont(font);
+        EnsureFillColor(color ?? PdfColor.Black);
+
+        var hexGlyphs = new StringBuilder(normalized.Length * 4);
+        foreach (Rune rune in normalized.EnumerateRunes())
+        {
+            ushort gid = font.GetGlyphId(rune.Value);
+            if (gid != 0)
+            {
+                if (!usedGlyphs.TryGetValue(gid, out int existingCp) || (existingCp == 0x00A0 && rune.Value == 0x0020))
+                {
+                    usedGlyphs[gid] = rune.Value;
+                }
+            }
+
+            hexGlyphs.Append(gid.ToString("X4", CultureInfo.InvariantCulture));
+        }
+
+        _content.AppendFormat(
+            CultureInfo.InvariantCulture,
+            "BT /{0} {1} Tf {2} {3} Td <{4}> Tj ET\n",
+            resourceName,
+            PdfFormatting.FormatNumber(fontSize),
+            PdfFormatting.FormatNumber(x),
+            PdfFormatting.FormatNumber(ToPdfY(baselineY)),
+            hexGlyphs);
+    }
+
+    /// <summary>
+    /// Draws horizontally aligned single-line Unicode text within <c>[x, x + maxWidth]</c>
+    /// using an embedded TrueType <see cref="PdfFont"/>.
+    /// </summary>
+    public void DrawText(
+        string text,
+        double x,
+        double baselineY,
+        double maxWidth,
+        double fontSize,
+        PdfTextAlignment alignment,
+        PdfFont font,
+        PdfColor? color = null)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(font);
+        ValidateCoordinate(x, nameof(x));
+        ValidateCoordinate(baselineY, nameof(baselineY));
+        ValidateNonNegative(maxWidth, nameof(maxWidth));
+        ValidatePositive(fontSize, nameof(fontSize));
+
+        if (text.Length == 0)
+        {
+            return;
+        }
+
+        double drawX = alignment switch
+        {
+            PdfTextAlignment.Left => x,
+            PdfTextAlignment.Center => x + ((maxWidth - font.MeasureTextWidth(text, fontSize)) / 2.0),
+            PdfTextAlignment.Right => x + maxWidth - font.MeasureTextWidth(text, fontSize),
+            _ => throw new ArgumentOutOfRangeException(nameof(alignment), alignment, "Unsupported text alignment.")
+        };
+
+        DrawText(text, drawX, baselineY, fontSize, font, color);
+    }
+
+    /// <summary>
     /// Measures the advance width in PDF points of <paramref name="text"/> rendered with a Standard 14 Type 1 font.
     /// </summary>
     public static double MeasureTextWidth(
@@ -292,9 +396,31 @@ public sealed class PdfPageCanvas
         return PdfStandardFontMetrics.MeasureWidth(text, fontSize, font);
     }
 
+    /// <summary>
+    /// Measures the exact advance width in PDF points of <paramref name="text"/> rendered with a TrueType <see cref="PdfFont"/>.
+    /// </summary>
+    public static double MeasureTextWidth(string text, double fontSize, PdfFont font)
+    {
+        ArgumentNullException.ThrowIfNull(font);
+        return font.MeasureTextWidth(text, fontSize);
+    }
+
     internal byte[] GetContentBytes() => Encoding.ASCII.GetBytes(_content.ToString());
 
     internal string GetContentText() => _content.ToString();
+
+    private (string ResourceName, Dictionary<ushort, int> UsedGlyphs) RegisterTrueTypeFont(PdfFont font)
+    {
+        if (!_trueTypeFontResourceNames.TryGetValue(font, out string? resName))
+        {
+            _usedTrueTypeFonts.Add(font);
+            resName = string.Create(CultureInfo.InvariantCulture, $"TF{_usedTrueTypeFonts.Count}");
+            _trueTypeFontResourceNames[font] = resName;
+            _usedGlyphsByFont[font] = [];
+        }
+
+        return (resName, _usedGlyphsByFont[font]);
+    }
 
     private double ToPdfY(double topY) => Height - topY;
 
