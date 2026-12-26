@@ -16,6 +16,8 @@ public sealed class PdfPageCanvas
     private readonly List<PdfFont> _usedTrueTypeFonts = [];
     private readonly Dictionary<PdfFont, string> _trueTypeFontResourceNames = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<PdfFont, Dictionary<ushort, int>> _usedGlyphsByFont = new(ReferenceEqualityComparer.Instance);
+    private readonly List<PdfImage> _usedImages = [];
+    private readonly Dictionary<PdfImage, string> _imageResourceNames = new(ReferenceEqualityComparer.Instance);
     private readonly Stack<GraphicsState> _stateStack = new();
     private GraphicsState _state = GraphicsState.Default;
 
@@ -48,6 +50,10 @@ public sealed class PdfPageCanvas
     internal string GetTrueTypeFontResourceName(PdfFont font) => _trueTypeFontResourceNames[font];
 
     internal IReadOnlyDictionary<ushort, int> GetUsedGlyphs(PdfFont font) => _usedGlyphsByFont[font];
+
+    internal IReadOnlyList<PdfImage> UsedImages => _usedImages;
+
+    internal string GetImageResourceName(PdfImage image) => _imageResourceNames[image];
 
     /// <summary>
     /// Pushes the current PDF graphics state onto the stack (<c>q</c>).
@@ -212,6 +218,63 @@ public sealed class PdfPageCanvas
             PdfFormatting.FormatNumber(width),
             PdfFormatting.FormatNumber(height),
             paintOp);
+    }
+
+    /// <summary>
+    /// Draws a JPEG or PNG <see cref="PdfImage"/> inside the specified top-down bounding rectangle <c>(x, y, width, height)</c>.
+    /// </summary>
+    public void DrawImage(PdfImage image, double x, double y, double width, double height)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        ValidateCoordinate(x, nameof(x));
+        ValidateCoordinate(y, nameof(y));
+        ValidatePositive(width, nameof(width));
+        ValidatePositive(height, nameof(height));
+
+        string resourceName = RegisterImage(image);
+        double pdfRectY = ToPdfRectY(y, height);
+
+        _content.AppendFormat(
+            CultureInfo.InvariantCulture,
+            "q\n{0} 0 0 {1} {2} {3} cm\n/{4} Do\nQ\n",
+            PdfFormatting.FormatNumber(width),
+            PdfFormatting.FormatNumber(height),
+            PdfFormatting.FormatNumber(x),
+            PdfFormatting.FormatNumber(pdfRectY),
+            resourceName);
+    }
+
+    /// <summary>
+    /// Draws a <see cref="PdfImage"/> scaled proportionally to fit within <c>(maxWidth, maxHeight)</c>
+    /// without distortion, aligned horizontally within <c>[x, x + maxWidth]</c>.
+    /// </summary>
+    public void DrawImageFit(
+        PdfImage image,
+        double x,
+        double y,
+        double maxWidth,
+        double maxHeight,
+        PdfTextAlignment horizontalAlignment = PdfTextAlignment.Left)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        ValidateCoordinate(x, nameof(x));
+        ValidateCoordinate(y, nameof(y));
+        ValidatePositive(maxWidth, nameof(maxWidth));
+        ValidatePositive(maxHeight, nameof(maxHeight));
+
+        double scale = Math.Min(maxWidth / image.PixelWidth, maxHeight / image.PixelHeight);
+        double drawW = image.PixelWidth * scale;
+        double drawH = image.PixelHeight * scale;
+
+        double drawX = horizontalAlignment switch
+        {
+            PdfTextAlignment.Left => x,
+            PdfTextAlignment.Center => x + ((maxWidth - drawW) / 2.0),
+            PdfTextAlignment.Right => x + maxWidth - drawW,
+            _ => throw new ArgumentOutOfRangeException(nameof(horizontalAlignment), horizontalAlignment, "Unsupported horizontal alignment.")
+        };
+
+        DrawImage(image, drawX, y, drawW, drawH);
     }
 
     /// <summary>
@@ -604,6 +667,18 @@ public sealed class PdfPageCanvas
         }
 
         return (resName, _usedGlyphsByFont[font]);
+    }
+
+    private string RegisterImage(PdfImage image)
+    {
+        if (!_imageResourceNames.TryGetValue(image, out string? resName))
+        {
+            _usedImages.Add(image);
+            resName = string.Create(CultureInfo.InvariantCulture, $"Im{_usedImages.Count}");
+            _imageResourceNames[image] = resName;
+        }
+
+        return resName;
     }
 
     private double ToPdfY(double topY) => Height - topY;
