@@ -11,7 +11,7 @@
 |---|---|---|---|---|
 | **Phase 0** — Foundation & Spec | `v0.0.1` | 3–4 days | `dotnet test` green, 0 external deps, `SPEC`/`ROADMAP`/`PLAN`, 3 real Excel Golden Samples | Completed |
 | **Phase 1** — Pure C# Excel Core | `v0.1.0` | 2.5 weeks (+3d buffer) | Golden `.xlsx` opens in Microsoft Excel with 0 Repair errors; live `SUM`/`COUNT`; Import passes 100% | Completed |
-| **Phase 2** — Pure C# PDF + Unicode | `v0.2.0` | 3 weeks (+4d buffer) | Multilingual PDF (VI + Traditional CN + EN) renders & copies cleanly in Chrome, Adobe, Foxit; < 200 KB | Pending |
+| **Phase 2** — Pure C# PDF + Unicode | `v0.2.0` | 3 weeks (+4d buffer) | Multilingual PDF (VI + Traditional CN + EN) renders & copies cleanly in Chrome, Adobe, Foxit; < 200 KB | Completed |
 | **Phase 3** — Unified Excel $\rightarrow$ PDF Bridge | `v0.3.0` | 2 weeks (+3d buffer) | Single API emits `.xlsx` & `.pdf`; PDF matches $\ge 90\%$ of Excel A4 Print Preview | Pending |
 | **Phase 4** — NuGet, CI & Migration | `v1.0.0` | 1.5 weeks | Win+Linux CI green, benchmarks published, production ASP.NET Core validation, NuGet release | Pending |
 
@@ -32,10 +32,10 @@
 - [x] **Step 1.5 (Template-Free Code-First Excel Export):** `ExcelExporter.Write<T>` & `WriteSheets` (`filePath`/`Stream`/`byte[]`), shared `[ExcelColumn]` metadata, automatic CJK/Vietnamese column auto-fit, styled header + thin grid borders, frozen header pane, AutoFilter, native Number/OADate/Text typing.
 
 ### Phase 2 — Pure C# PDF Core + Multilingual Unicode (`v0.2.0`)
-- [ ] **Step 2.1 (PDF Binary Skeleton):** `%PDF-1.4`, Object ID manager, byte-exact `xref`, `trailer`, `ZLibStream` (`FlateDecode`), vector primitives & ASCII text.
-- [ ] **Step 2.2 (`.ttf`/`.ttc` Reader & Unicode):** Big-Endian table parser (`ttcf`, `head`, `hhea`, `maxp`, `hmtx`, `cmap` 4/12, `name`, `OS/2`), Unicode NFC normalization, `/CIDFontType2` + `/ToUnicode CMap`.
-- [ ] **Step 2.3 (Font Fallback & Subsetting):** Fallback chain (Latin/VI $\rightarrow$ CJK) + minimal `glyf`/`loca` subsetter with recursive composite glyph resolution.
-- [ ] **Step 2.4 (Images & Layout Engine):** JPEG (`DCTDecode`), PNG (RGB + `/SMask`), glyph-based word-wrap, multi-page table pagination, repeating headers, `Page X / Y`, zero trailing blank pages.
+- [x] **Step 2.1 (PDF Binary Skeleton):** `%PDF-1.4`, Object ID manager, byte-exact `xref`, `trailer`, `ZLibStream` (`FlateDecode`), vector primitives & ASCII text.
+- [x] **Step 2.2 (`.ttf`/`.ttc` Reader & Unicode):** Big-Endian table parser (`ttcf`, `head`, `hhea`, `maxp`, `hmtx`, `cmap` 4/12, `name`, `OS/2`), Unicode NFC normalization, `/CIDFontType2` + `/ToUnicode CMap`.
+- [x] **Step 2.3 (Font Fallback & Subsetting):** Fallback chain (Latin/VI $\rightarrow$ CJK) + minimal `glyf`/`loca` subsetter with recursive composite glyph resolution.
+- [x] **Step 2.4 (Images & Layout Engine):** JPEG (`DCTDecode`), PNG (RGB + `/SMask`), glyph-based word-wrap, multi-page table pagination, repeating headers, `Page X / Y`, zero trailing blank pages.
 
 ### Phase 3 — Unified 2-in-1 Bridge (`v0.3.0`)
 - [ ] **Step 3.1 (Styles & Colors):** Full `styles.xml` + `theme1.xml` resolver (`RGB`, `Theme+Tint`, `Indexed`), borders, alignment, `wrapText`, `numFmt` formatting.
@@ -93,3 +93,11 @@ If a phase exceeds its allocated buffer (3–4 days), **do not slip indefinitely
 | Public `SheetTemplate`, `CompiledSheetTemplate`, `RenderedWorkbook` | `src/SheetPdf/Template/SheetTemplate.cs` |
 | Enterprise `.xlsx` importer (`[ExcelColumn]`, `ExcelImportOptions`, `ImportResult<T>`) | `src/SheetPdf/Import/ExcelColumnAttribute.cs`, `ExcelImportOptions.cs`, `ImportResult.cs`, `ExcelImporter.cs` |
 | Template-free code-first `.xlsx` exporter (`ExcelExporter`, `ExcelExportOptions`, `ExcelSheetData`) | `src/SheetPdf/Export/ExcelExporter.cs`, `ExcelExportOptions.cs`, `ExcelSheetData.cs` |
+| PDF public geometry, color, font, and metadata primitives | `src/SheetPdf/Pdf/PdfTypes.cs`, `PdfStandardFontMetrics.cs` |
+| Culture-invariant PDF formatting & low-level ISO 32000 `%PDF-1.4` binary writer (`ZLibStream`, `xref`) | `src/SheetPdf/Pdf/PdfFormatting.cs`, `PdfWriter.cs` |
+| Top-down PDF page drawing canvas & multi-page document builder | `src/SheetPdf/Pdf/PdfPageCanvas.cs`, `PdfDocument.cs` |
+| Big-Endian TrueType (`.ttf`/`.ttc`) binary parser, SFNT extractor, and `cmap`/`hmtx` metrics | `src/SheetPdf/Pdf/Fonts/BigEndianReader.cs`, `TrueTypeTableDirectory.cs`, `TrueTypeParser.cs` |
+| Public `PdfFont` Unicode API and ISO 32000 `/Type0` + `/CIDFontType2` + `/ToUnicode` CMap embedder | `src/SheetPdf/Pdf/Fonts/PdfFont.cs`, `PdfFontEmbedder.cs` |
+| Cross-platform `FontRegistry`, per-rune fallback text segmenter, and recursive `glyf`/`loca` TrueType subsetter | `src/SheetPdf/Pdf/Fonts/FontRegistry.cs`, `TrueTypeSubsetter.cs` |
+| Pure C# JPEG (`DCTDecode`) & PNG (`/SMask` alpha) image decoder and public `PdfImage` | `src/SheetPdf/Pdf/PdfImageDecoder.cs`, `PdfImage.cs` |
+| Glyph-accurate multilingual word-wrap, multi-page table model, and flow layout engine | `src/SheetPdf/Layout/PdfTextWrapper.cs`, `PdfTable.cs`, `PdfLayoutDocument.cs` |
