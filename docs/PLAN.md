@@ -101,3 +101,4 @@ If a phase exceeds its allocated buffer (3–4 days), **do not slip indefinitely
 | Cross-platform `FontRegistry`, per-rune fallback text segmenter, and recursive `glyf`/`loca` TrueType subsetter | `src/SheetPdf/Pdf/Fonts/FontRegistry.cs`, `TrueTypeSubsetter.cs` |
 | Pure C# JPEG (`DCTDecode`) & PNG (`/SMask` alpha) image decoder and public `PdfImage` | `src/SheetPdf/Pdf/PdfImageDecoder.cs`, `PdfImage.cs` |
 | Glyph-accurate multilingual word-wrap, multi-page table model, and flow layout engine | `src/SheetPdf/Layout/PdfTextWrapper.cs`, `PdfTable.cs`, `PdfLayoutDocument.cs` |
+| Excel 3-mode color resolver (`rgb`, `theme+tint` HSL, 64-color `indexed`), full `styles.xml` reader, and `numFmt` display formatter | `src/SheetPdf/Bridge/ExcelThemeColors.cs`, `ExcelStyleModels.cs`, `ExcelStyleSheet.cs`, `ExcelValueFormatter.cs` |
