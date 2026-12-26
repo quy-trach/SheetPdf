@@ -32,7 +32,7 @@
 - [x] **Step 1.5 (Template-Free Code-First Excel Export):** `ExcelExporter.Write<T>` & `WriteSheets` (`filePath`/`Stream`/`byte[]`), shared `[ExcelColumn]` metadata, automatic CJK/Vietnamese column auto-fit, styled header + thin grid borders, frozen header pane, AutoFilter, native Number/OADate/Text typing.
 
 ### Phase 2 — Pure C# PDF Core + Multilingual Unicode (`v0.2.0`)
-- [ ] **Step 2.1 (PDF Binary Skeleton):** `%PDF-1.4`, Object ID manager, byte-exact `xref`, `trailer`, `ZLibStream` (`FlateDecode`), vector primitives & ASCII text.
+- [x] **Step 2.1 (PDF Binary Skeleton):** `%PDF-1.4`, Object ID manager, byte-exact `xref`, `trailer`, `ZLibStream` (`FlateDecode`), vector primitives & ASCII text.
 - [ ] **Step 2.2 (`.ttf`/`.ttc` Reader & Unicode):** Big-Endian table parser (`ttcf`, `head`, `hhea`, `maxp`, `hmtx`, `cmap` 4/12, `name`, `OS/2`), Unicode NFC normalization, `/CIDFontType2` + `/ToUnicode CMap`.
 - [ ] **Step 2.3 (Font Fallback & Subsetting):** Fallback chain (Latin/VI $\rightarrow$ CJK) + minimal `glyf`/`loca` subsetter with recursive composite glyph resolution.
 - [ ] **Step 2.4 (Images & Layout Engine):** JPEG (`DCTDecode`), PNG (RGB + `/SMask`), glyph-based word-wrap, multi-page table pagination, repeating headers, `Page X / Y`, zero trailing blank pages.
@@ -93,3 +93,6 @@ If a phase exceeds its allocated buffer (3–4 days), **do not slip indefinitely
 | Public `SheetTemplate`, `CompiledSheetTemplate`, `RenderedWorkbook` | `src/SheetPdf/Template/SheetTemplate.cs` |
 | Enterprise `.xlsx` importer (`[ExcelColumn]`, `ExcelImportOptions`, `ImportResult<T>`) | `src/SheetPdf/Import/ExcelColumnAttribute.cs`, `ExcelImportOptions.cs`, `ImportResult.cs`, `ExcelImporter.cs` |
 | Template-free code-first `.xlsx` exporter (`ExcelExporter`, `ExcelExportOptions`, `ExcelSheetData`) | `src/SheetPdf/Export/ExcelExporter.cs`, `ExcelExportOptions.cs`, `ExcelSheetData.cs` |
+| PDF public geometry, color, font, and metadata primitives | `src/SheetPdf/Pdf/PdfTypes.cs`, `PdfStandardFontMetrics.cs` |
+| Culture-invariant PDF formatting & low-level ISO 32000 `%PDF-1.4` binary writer (`ZLibStream`, `xref`) | `src/SheetPdf/Pdf/PdfFormatting.cs`, `PdfWriter.cs` |
+| Top-down PDF page drawing canvas & multi-page document builder | `src/SheetPdf/Pdf/PdfPageCanvas.cs`, `PdfDocument.cs` |
