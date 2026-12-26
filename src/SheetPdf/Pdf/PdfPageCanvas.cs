@@ -383,6 +383,169 @@ public sealed class PdfPageCanvas
     }
 
     /// <summary>
+    /// Draws single-line multilingual Unicode text using an ordered fallback <paramref name="fontChain"/>,
+    /// automatically switching fonts per character inside a single PDF text block (<c>BT ... ET</c>)
+    /// so mixed Latin/Vietnamese/CJK lines render and copy seamlessly.
+    /// </summary>
+    public void DrawText(
+        string text,
+        double x,
+        double baselineY,
+        double fontSize,
+        IReadOnlyList<PdfFont> fontChain,
+        PdfColor? color = null)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(fontChain);
+        if (fontChain.Count == 0)
+        {
+            throw new ArgumentException("Font fallback chain must contain at least one font.", nameof(fontChain));
+        }
+
+        ValidateCoordinate(x, nameof(x));
+        ValidateCoordinate(baselineY, nameof(baselineY));
+        ValidatePositive(fontSize, nameof(fontSize));
+
+        if (text.Length == 0)
+        {
+            return;
+        }
+
+        List<PdfTextRun> runs = FontRegistry.SegmentText(text, fontChain);
+        if (runs.Count == 0)
+        {
+            return;
+        }
+
+        if (runs.Count == 1)
+        {
+            DrawText(runs[0].Text, x, baselineY, fontSize, runs[0].Font, color);
+            return;
+        }
+
+        EnsureFillColor(color ?? PdfColor.Black);
+        string sizeText = PdfFormatting.FormatNumber(fontSize);
+
+        _content.AppendFormat(
+            CultureInfo.InvariantCulture,
+            "BT {0} {1} Td",
+            PdfFormatting.FormatNumber(x),
+            PdfFormatting.FormatNumber(ToPdfY(baselineY)));
+
+        foreach (PdfTextRun run in runs)
+        {
+            (string resourceName, Dictionary<ushort, int> usedGlyphs) = RegisterTrueTypeFont(run.Font);
+            var hexGlyphs = new StringBuilder(run.Text.Length * 4);
+
+            foreach (Rune rune in run.Text.EnumerateRunes())
+            {
+                ushort gid = run.Font.GetGlyphId(rune.Value);
+                if (gid != 0)
+                {
+                    if (!usedGlyphs.TryGetValue(gid, out int existingCp) || (existingCp == 0x00A0 && rune.Value == 0x0020))
+                    {
+                        usedGlyphs[gid] = rune.Value;
+                    }
+                }
+
+                hexGlyphs.Append(gid.ToString("X4", CultureInfo.InvariantCulture));
+            }
+
+            _content.AppendFormat(
+                CultureInfo.InvariantCulture,
+                " /{0} {1} Tf <{2}> Tj",
+                resourceName,
+                sizeText,
+                hexGlyphs);
+        }
+
+        _content.Append(" ET\n");
+    }
+
+    /// <summary>
+    /// Draws horizontally aligned single-line multilingual Unicode text within <c>[x, x + maxWidth]</c>
+    /// using an ordered fallback <paramref name="fontChain"/>.
+    /// </summary>
+    public void DrawText(
+        string text,
+        double x,
+        double baselineY,
+        double maxWidth,
+        double fontSize,
+        PdfTextAlignment alignment,
+        IReadOnlyList<PdfFont> fontChain,
+        PdfColor? color = null)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(fontChain);
+        if (fontChain.Count == 0)
+        {
+            throw new ArgumentException("Font fallback chain must contain at least one font.", nameof(fontChain));
+        }
+
+        ValidateCoordinate(x, nameof(x));
+        ValidateCoordinate(baselineY, nameof(baselineY));
+        ValidateNonNegative(maxWidth, nameof(maxWidth));
+        ValidatePositive(fontSize, nameof(fontSize));
+
+        if (text.Length == 0)
+        {
+            return;
+        }
+
+        double drawX = alignment switch
+        {
+            PdfTextAlignment.Left => x,
+            PdfTextAlignment.Center => x + ((maxWidth - FontRegistry.MeasureTextWidth(text, fontSize, fontChain)) / 2.0),
+            PdfTextAlignment.Right => x + maxWidth - FontRegistry.MeasureTextWidth(text, fontSize, fontChain),
+            _ => throw new ArgumentOutOfRangeException(nameof(alignment), alignment, "Unsupported text alignment.")
+        };
+
+        DrawText(text, drawX, baselineY, fontSize, fontChain, color);
+    }
+
+    /// <summary>
+    /// Draws single-line multilingual Unicode text resolving the primary font and fallback chain from <paramref name="fonts"/>.
+    /// </summary>
+    public void DrawText(
+        string text,
+        double x,
+        double baselineY,
+        double fontSize,
+        FontRegistry fonts,
+        string? fontFamily = null,
+        bool bold = false,
+        bool italic = false,
+        PdfColor? color = null)
+    {
+        ArgumentNullException.ThrowIfNull(fonts);
+        IReadOnlyList<PdfFont> chain = fonts.ResolveChain(fontFamily, bold, italic);
+        DrawText(text, x, baselineY, fontSize, chain, color);
+    }
+
+    /// <summary>
+    /// Draws horizontally aligned single-line multilingual Unicode text within <c>[x, x + maxWidth]</c>,
+    /// resolving the primary font and fallback chain from <paramref name="fonts"/>.
+    /// </summary>
+    public void DrawText(
+        string text,
+        double x,
+        double baselineY,
+        double maxWidth,
+        double fontSize,
+        PdfTextAlignment alignment,
+        FontRegistry fonts,
+        string? fontFamily = null,
+        bool bold = false,
+        bool italic = false,
+        PdfColor? color = null)
+    {
+        ArgumentNullException.ThrowIfNull(fonts);
+        IReadOnlyList<PdfFont> chain = fonts.ResolveChain(fontFamily, bold, italic);
+        DrawText(text, x, baselineY, maxWidth, fontSize, alignment, chain, color);
+    }
+
+    /// <summary>
     /// Measures the advance width in PDF points of <paramref name="text"/> rendered with a Standard 14 Type 1 font.
     /// </summary>
     public static double MeasureTextWidth(
@@ -403,6 +566,27 @@ public sealed class PdfPageCanvas
     {
         ArgumentNullException.ThrowIfNull(font);
         return font.MeasureTextWidth(text, fontSize);
+    }
+
+    /// <summary>
+    /// Measures the exact combined advance width in PDF points of <paramref name="text"/> across a fallback font chain.
+    /// </summary>
+    public static double MeasureTextWidth(string text, double fontSize, IReadOnlyList<PdfFont> fontChain)
+        => FontRegistry.MeasureTextWidth(text, fontSize, fontChain);
+
+    /// <summary>
+    /// Measures the exact combined advance width in PDF points of <paramref name="text"/> using a <see cref="FontRegistry"/>.
+    /// </summary>
+    public static double MeasureTextWidth(
+        string text,
+        double fontSize,
+        FontRegistry fonts,
+        string? fontFamily = null,
+        bool bold = false,
+        bool italic = false)
+    {
+        ArgumentNullException.ThrowIfNull(fonts);
+        return fonts.MeasureTextWidth(text, fontSize, fontFamily, bold, italic);
     }
 
     internal byte[] GetContentBytes() => Encoding.ASCII.GetBytes(_content.ToString());
