@@ -12,7 +12,7 @@
 | **Phase 0** — Foundation & Spec | `v0.0.1` | 3–4 days | `dotnet test` green, 0 external deps, `SPEC`/`ROADMAP`/`PLAN`, 3 real Excel Golden Samples | Completed |
 | **Phase 1** — Pure C# Excel Core | `v0.1.0` | 2.5 weeks (+3d buffer) | Golden `.xlsx` opens in Microsoft Excel with 0 Repair errors; live `SUM`/`COUNT`; Import passes 100% | Completed |
 | **Phase 2** — Pure C# PDF + Unicode | `v0.2.0` | 3 weeks (+4d buffer) | Multilingual PDF (VI + Traditional CN + EN) renders & copies cleanly in Chrome, Adobe, Foxit; < 200 KB | Completed |
-| **Phase 3** — Unified Excel $\rightarrow$ PDF Bridge | `v0.3.0` | 2 weeks (+3d buffer) | Single API emits `.xlsx` & `.pdf`; PDF matches $\ge 90\%$ of Excel A4 Print Preview | Pending |
+| **Phase 3** — Unified Excel $\rightarrow$ PDF Bridge | `v0.3.0` | 2 weeks (+3d buffer) | Single API emits `.xlsx` & `.pdf`; PDF matches $\ge 90\%$ of Excel A4 Print Preview | Completed |
 | **Phase 4** — NuGet, CI & Migration | `v1.0.0` | 1.5 weeks | Win+Linux CI green, benchmarks published, production ASP.NET Core validation, NuGet release | Pending |
 
 ---
@@ -38,9 +38,9 @@
 - [x] **Step 2.4 (Images & Layout Engine):** JPEG (`DCTDecode`), PNG (RGB + `/SMask`), glyph-based word-wrap, multi-page table pagination, repeating headers, `Page X / Y`, zero trailing blank pages.
 
 ### Phase 3 — Unified 2-in-1 Bridge (`v0.3.0`)
-- [ ] **Step 3.1 (Styles & Colors):** Full `styles.xml` + `theme1.xml` resolver (`RGB`, `Theme+Tint`, `Indexed`), borders, alignment, `wrapText`, `numFmt` formatting.
-- [ ] **Step 3.2 (Grid & PageSetup Bridge):** Column width & row height $\rightarrow$ `pt`, `mergeCells`, `drawing1.xml` images, `A4`, `Portrait`/`Landscape`, `FitToPagesWide = 1`, `printTitleRows`.
-- [ ] **Step 3.3 (Unified Pipeline & Mini Formula Evaluator):** End-to-end `.ToExcel()` / `.ToPdf()` with in-memory `SUM`, `COUNT`, `AVERAGE`, `+ - * /` evaluation.
+- [x] **Step 3.1 (Styles & Colors):** Full `styles.xml` + `theme1.xml` resolver (`RGB`, `Theme+Tint`, `Indexed`), borders, alignment, `wrapText`, `numFmt` formatting.
+- [x] **Step 3.2 (Grid & PageSetup Bridge):** Column width & row height $\rightarrow$ `pt`, `mergeCells`, `drawing1.xml` images, `A4`, `Portrait`/`Landscape`, `FitToPagesWide = 1`, `printTitleRows`.
+- [x] **Step 3.3 (Unified Pipeline & Mini Formula Evaluator):** End-to-end `.ToExcel()` / `.ToPdf()` with in-memory `SUM`, `COUNT`, `AVERAGE`, `+ - * /` evaluation.
 
 ### Phase 4 — Packaging, CI & Production Migration (`v1.0.0`)
 - [ ] **Step 4.1:** English README polish, XML docs verification, benchmarks, GitHub Actions CI (Windows + Ubuntu Linux).
@@ -101,3 +101,6 @@ If a phase exceeds its allocated buffer (3–4 days), **do not slip indefinitely
 | Cross-platform `FontRegistry`, per-rune fallback text segmenter, and recursive `glyf`/`loca` TrueType subsetter | `src/SheetPdf/Pdf/Fonts/FontRegistry.cs`, `TrueTypeSubsetter.cs` |
 | Pure C# JPEG (`DCTDecode`) & PNG (`/SMask` alpha) image decoder and public `PdfImage` | `src/SheetPdf/Pdf/PdfImageDecoder.cs`, `PdfImage.cs` |
 | Glyph-accurate multilingual word-wrap, multi-page table model, and flow layout engine | `src/SheetPdf/Layout/PdfTextWrapper.cs`, `PdfTable.cs`, `PdfLayoutDocument.cs` |
+| Excel 3-mode color resolver (`rgb`, `theme+tint` HSL, 64-color `indexed`), full `styles.xml` reader, and `numFmt` display formatter | `src/SheetPdf/Bridge/ExcelThemeColors.cs`, `ExcelStyleModels.cs`, `ExcelStyleSheet.cs`, `ExcelValueFormatter.cs` |
+| Public `PdfExportOptions`, worksheet grid/PageSetup/drawing geometry model, and multi-page Excel-to-PDF renderer | `src/SheetPdf/Bridge/PdfExportOptions.cs`, `ExcelWorksheetModel.cs`, `ExcelWorksheetPdfRenderer.cs` |
+| In-memory Excel formula evaluator (`SUM`/`COUNT`/`AVERAGE`/`ROUND`/`IF`/arithmetic/cross-sheet) and public `ExcelToPdfConverter` | `src/SheetPdf/Bridge/ExcelFormulaEvaluator.cs`, `ExcelToPdfConverter.cs` |

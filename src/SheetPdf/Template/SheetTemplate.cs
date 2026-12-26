@@ -250,6 +250,50 @@ public sealed class RenderedWorkbook
         return _package.ToBytes();
     }
 
+    /// <summary>
+    /// Renders the populated workbook directly into a PDF file at <paramref name="outputPath"/>,
+    /// evaluating in-scope formulas in memory before layout so totals and computed columns are up to date.
+    /// </summary>
+    /// <param name="outputPath">Destination PDF file path.</param>
+    /// <param name="options">Optional PDF export settings.</param>
+    public void ToPdf(string outputPath, PdfExportOptions? options = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
+        PdfDocument pdf = ToPdfDocument(options);
+        pdf.Save(outputPath);
+    }
+
+    /// <summary>
+    /// Renders the populated workbook directly into <paramref name="outputStream"/> as PDF bytes without closing the stream.
+    /// </summary>
+    /// <param name="outputStream">Writable destination stream.</param>
+    /// <param name="options">Optional PDF export settings.</param>
+    public void ToPdf(Stream outputStream, PdfExportOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(outputStream);
+        PdfDocument pdf = ToPdfDocument(options);
+        pdf.Save(outputStream);
+    }
+
+    /// <summary>
+    /// Renders the populated workbook directly into an in-memory PDF byte array.
+    /// </summary>
+    /// <param name="options">Optional PDF export settings.</param>
+    /// <returns>Complete ISO 32000 PDF bytes.</returns>
+    public byte[] ToPdfBytes(PdfExportOptions? options = null)
+        => ToPdfDocument(options).ToBytes();
+
+    /// <summary>
+    /// Builds a <see cref="PdfDocument"/> from the populated workbook for inspection or custom serialization.
+    /// </summary>
+    /// <param name="options">Optional PDF export settings.</param>
+    /// <returns>The rendered <see cref="PdfDocument"/>.</returns>
+    public PdfDocument ToPdfDocument(PdfExportOptions? options = null)
+    {
+        FlushChangesToPackage();
+        return ExcelToPdfConverter.ConvertPackage(_package, options);
+    }
+
     internal void BindModel(object? data)
     {
         List<RowShiftOperation> allShiftOps = [];
