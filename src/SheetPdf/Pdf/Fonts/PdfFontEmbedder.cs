@@ -19,13 +19,26 @@ internal static class PdfFontEmbedder
         PdfWriter writer,
         PdfFont font,
         IReadOnlyDictionary<ushort, int> usedGlyphToUnicode,
-        bool compressStreams)
+        bool compressStreams,
+        bool subsetFont = true)
     {
         TrueTypeFontData data = font.Data;
-        string fontName = data.PostScriptName;
+        byte[] ttfBytes;
+        string fontName;
 
-        // 1. /FontFile2 — Standalone SFNT .ttf stream (with required /Length1 uncompressed byte length).
-        byte[] ttfBytes = data.GetStandaloneTtfBytes();
+        if (subsetFont && TrueTypeSubsetter.CanSubset(data))
+        {
+            TrueTypeSubsetResult subset = TrueTypeSubsetter.Subset(data, usedGlyphToUnicode.Keys);
+            ttfBytes = subset.TtfBytes;
+            fontName = string.Create(CultureInfo.InvariantCulture, $"{subset.SubsetTag}+{data.PostScriptName}");
+        }
+        else
+        {
+            ttfBytes = data.GetStandaloneTtfBytes();
+            fontName = data.PostScriptName;
+        }
+
+        // 1. /FontFile2 — Standalone or subsetted SFNT .ttf stream (with required /Length1 uncompressed byte length).
         string fontFileExtra = string.Create(CultureInfo.InvariantCulture, $"/Length1 {ttfBytes.Length}");
         int fontFileObjectId = writer.AddStreamObject(fontFileExtra, ttfBytes, compress: compressStreams);
 

@@ -34,7 +34,7 @@
 ### Phase 2 — Pure C# PDF Core + Multilingual Unicode (`v0.2.0`)
 - [x] **Step 2.1 (PDF Binary Skeleton):** `%PDF-1.4`, Object ID manager, byte-exact `xref`, `trailer`, `ZLibStream` (`FlateDecode`), vector primitives & ASCII text.
 - [x] **Step 2.2 (`.ttf`/`.ttc` Reader & Unicode):** Big-Endian table parser (`ttcf`, `head`, `hhea`, `maxp`, `hmtx`, `cmap` 4/12, `name`, `OS/2`), Unicode NFC normalization, `/CIDFontType2` + `/ToUnicode CMap`.
-- [ ] **Step 2.3 (Font Fallback & Subsetting):** Fallback chain (Latin/VI $\rightarrow$ CJK) + minimal `glyf`/`loca` subsetter with recursive composite glyph resolution.
+- [x] **Step 2.3 (Font Fallback & Subsetting):** Fallback chain (Latin/VI $\rightarrow$ CJK) + minimal `glyf`/`loca` subsetter with recursive composite glyph resolution.
 - [ ] **Step 2.4 (Images & Layout Engine):** JPEG (`DCTDecode`), PNG (RGB + `/SMask`), glyph-based word-wrap, multi-page table pagination, repeating headers, `Page X / Y`, zero trailing blank pages.
 
 ### Phase 3 — Unified 2-in-1 Bridge (`v0.3.0`)
@@ -98,3 +98,4 @@ If a phase exceeds its allocated buffer (3–4 days), **do not slip indefinitely
 | Top-down PDF page drawing canvas & multi-page document builder | `src/SheetPdf/Pdf/PdfPageCanvas.cs`, `PdfDocument.cs` |
 | Big-Endian TrueType (`.ttf`/`.ttc`) binary parser, SFNT extractor, and `cmap`/`hmtx` metrics | `src/SheetPdf/Pdf/Fonts/BigEndianReader.cs`, `TrueTypeTableDirectory.cs`, `TrueTypeParser.cs` |
 | Public `PdfFont` Unicode API and ISO 32000 `/Type0` + `/CIDFontType2` + `/ToUnicode` CMap embedder | `src/SheetPdf/Pdf/Fonts/PdfFont.cs`, `PdfFontEmbedder.cs` |
+| Cross-platform `FontRegistry`, per-rune fallback text segmenter, and recursive `glyf`/`loca` TrueType subsetter | `src/SheetPdf/Pdf/Fonts/FontRegistry.cs`, `TrueTypeSubsetter.cs` |

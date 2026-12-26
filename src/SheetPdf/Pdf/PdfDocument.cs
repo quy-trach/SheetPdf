@@ -25,6 +25,13 @@ public sealed class PdfDocument
     public bool CompressStreams { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets a value indicating whether embedded TrueType (<c>.ttf</c>/<c>.ttc</c>) fonts are subsetted
+    /// to retain only the glyphs actually used in this document (with recursive composite glyph preservation).
+    /// Defaults to <see langword="true"/>. Set to <see langword="false"/> to embed full font payloads.
+    /// </summary>
+    public bool SubsetFonts { get; set; } = true;
+
+    /// <summary>
     /// Gets the pages added to this document in order.
     /// </summary>
     public IReadOnlyList<PdfPageCanvas> Pages => _pages;
@@ -152,7 +159,8 @@ public sealed class PdfDocument
                 writer,
                 font,
                 mergedTrueTypeGlyphs[font],
-                CompressStreams);
+                CompressStreams,
+                SubsetFonts);
         }
 
         // Emit each page and its content stream.
