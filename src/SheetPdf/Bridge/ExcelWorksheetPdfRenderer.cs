@@ -246,7 +246,8 @@ internal sealed class ExcelWorksheetPdfRenderer
                     parsedCell,
                     style,
                     options.Culture ?? CultureInfo.InvariantCulture,
-                    formulaValueResolver);
+                    formulaValueResolver,
+                    out bool isEvaluatedNumeric);
 
                 if (string.IsNullOrEmpty(display.Text))
                 {
@@ -254,7 +255,7 @@ internal sealed class ExcelWorksheetPdfRenderer
                 }
 
                 PdfColor textColor = display.ColorOverride ?? style.Font.Color;
-                PdfTextAlignment hAlign = ResolveHorizontalAlignment(style.Alignment.Horizontal, parsedCell);
+                PdfTextAlignment hAlign = ResolveHorizontalAlignment(style.Alignment.Horizontal, parsedCell, isEvaluatedNumeric);
                 double indentPt = style.Alignment.Indent * 6.0;
                 double fontSize = style.Font.SizePoints;
                 double innerWidth = Math.Max(4.0, spanWidth - (2.0 * CellPaddingHorizontalPt) - indentPt);
@@ -358,8 +359,8 @@ internal sealed class ExcelWorksheetPdfRenderer
             return 1.0;
         }
 
-        bool forceFitOneWide = options.FitToOnePageWide == true;
-        bool disableAutoFit = options.FitToOnePageWide == false;
+        bool forceFitOneWide = options.FitToPagesWide == true;
+        bool disableAutoFit = options.FitToPagesWide == false;
 
         double scale;
         if (forceFitOneWide)
@@ -1351,8 +1352,10 @@ internal sealed class ExcelWorksheetPdfRenderer
         ParsedCell? cell,
         ExcelCellStyle style,
         CultureInfo culture,
-        Func<WorksheetDescriptor, CellAddress, double?>? formulaValueResolver)
+        Func<WorksheetDescriptor, CellAddress, double?>? formulaValueResolver,
+        out bool isEvaluatedNumeric)
     {
+        isEvaluatedNumeric = false;
         if (cell is null)
         {
             return new FormattedCellDisplay(string.Empty, null);
@@ -1363,6 +1366,7 @@ internal sealed class ExcelWorksheetPdfRenderer
             double? evaluated = formulaValueResolver(worksheet, cell.Address);
             if (evaluated.HasValue)
             {
+                isEvaluatedNumeric = true;
                 return ExcelValueFormatter.FormatNumeric(evaluated.Value, style.NumberFormatCode, style.IsDateFormat, culture);
             }
         }
@@ -1370,18 +1374,23 @@ internal sealed class ExcelWorksheetPdfRenderer
         return ExcelValueFormatter.FormatCell(cell, style, culture);
     }
 
-    private static PdfTextAlignment ResolveHorizontalAlignment(ExcelHorizontalAlignment alignment, ParsedCell? cell) =>
+    private static PdfTextAlignment ResolveHorizontalAlignment(
+        ExcelHorizontalAlignment alignment,
+        ParsedCell? cell,
+        bool isEvaluatedNumeric) =>
         alignment switch
         {
             ExcelHorizontalAlignment.Center or ExcelHorizontalAlignment.CenterContinuous => PdfTextAlignment.Center,
             ExcelHorizontalAlignment.Right => PdfTextAlignment.Right,
             ExcelHorizontalAlignment.Left or ExcelHorizontalAlignment.Justify or ExcelHorizontalAlignment.Distributed or ExcelHorizontalAlignment.Fill => PdfTextAlignment.Left,
-            ExcelHorizontalAlignment.General => cell?.Kind switch
-            {
-                OpenXmlCellKind.Number or OpenXmlCellKind.DateTime => PdfTextAlignment.Right,
-                OpenXmlCellKind.Boolean or OpenXmlCellKind.Error => PdfTextAlignment.Center,
-                _ => PdfTextAlignment.Left
-            },
+            ExcelHorizontalAlignment.General => isEvaluatedNumeric
+                ? PdfTextAlignment.Right
+                : cell?.Kind switch
+                {
+                    OpenXmlCellKind.Number or OpenXmlCellKind.DateTime => PdfTextAlignment.Right,
+                    OpenXmlCellKind.Boolean or OpenXmlCellKind.Error => PdfTextAlignment.Center,
+                    _ => PdfTextAlignment.Left
+                },
             _ => PdfTextAlignment.Left
         };
 
