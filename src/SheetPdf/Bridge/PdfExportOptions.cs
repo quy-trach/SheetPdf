@@ -51,7 +51,14 @@ public sealed class PdfExportOptions
     /// and automatically prevents horizontal column clipping when content exceeds printable width.
     /// Set to <see langword="true"/> to force fitting all columns onto one page width, or <see langword="false"/> to use raw worksheet scale.
     /// </summary>
-    public bool? FitToOnePageWide { get; set; }
+    public bool? FitToPagesWide { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether in-memory formula evaluation (<c>SUM</c>, <c>COUNT</c>, <c>AVERAGE</c>, arithmetic, etc.)
+    /// is performed before PDF rendering so newly rendered template formulas display exact computed values.
+    /// Defaults to <see langword="true"/>.
+    /// </summary>
+    public bool EvaluateFormulas { get; set; } = true;
 
     /// <summary>
     /// Gets or sets whether light worksheet gridlines are drawn behind cells even when the workbook does not enable <c>printOptions/@gridLines</c>.

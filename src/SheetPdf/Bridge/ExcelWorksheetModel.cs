@@ -781,96 +781,121 @@ internal sealed class ExcelWorksheetModel
             return (area.Start.Row, area.End.Row, area.Start.Column, area.End.Column, false);
         }
 
-        int minRow = int.MaxValue;
-        int maxRow = 0;
-        int minCol = int.MaxValue;
-        int maxCol = 0;
+        const int maxTrailingEmptyStyledRows = 10;
+        const int maxTrailingEmptyStyledCols = 5;
 
-        void Expand(int r, int c)
+        int contentMaxRow = 0;
+        int contentMaxCol = 0;
+        int styledMaxRow = 0;
+        int styledMaxCol = 0;
+
+        void ExpandContent(int r, int c)
         {
-            if (r < minRow)
+            if (r > contentMaxRow)
             {
-                minRow = r;
+                contentMaxRow = r;
             }
 
-            if (r > maxRow)
+            if (c > contentMaxCol)
             {
-                maxRow = r;
+                contentMaxCol = c;
+            }
+        }
+
+        void ExpandStyled(int r, int c)
+        {
+            if (r > styledMaxRow)
+            {
+                styledMaxRow = r;
             }
 
-            if (c < minCol)
+            if (c > styledMaxCol)
             {
-                minCol = c;
-            }
-
-            if (c > maxCol)
-            {
-                maxCol = c;
+                styledMaxCol = c;
             }
         }
 
         foreach (ParsedCell cell in cells.Values)
         {
             bool hasContent = cell.Kind != OpenXmlCellKind.Empty || !string.IsNullOrEmpty(cell.Formula);
-            bool hasVisualStyle = false;
-            if (!hasContent && cell.StyleIndex > 0)
+            if (hasContent)
             {
-                ExcelCellStyle style = styleSheet.GetStyle(cell.StyleIndex);
-                hasVisualStyle = style.FillColor.HasValue || style.Border.HasAnyBorder;
+                ExpandContent(cell.Address.Row, cell.Address.Column);
+                ExpandStyled(cell.Address.Row, cell.Address.Column);
+                continue;
             }
 
-            if (hasContent || hasVisualStyle)
+            if (cell.StyleIndex > 0)
             {
-                Expand(cell.Address.Row, cell.Address.Column);
+                ExcelCellStyle style = styleSheet.GetStyle(cell.StyleIndex);
+                if (style.FillColor.HasValue || style.Border.HasAnyBorder)
+                {
+                    ExpandStyled(cell.Address.Row, cell.Address.Column);
+                }
             }
         }
 
         foreach (CellRange merge in mergedRanges)
         {
-            // Include a merged range if any cell inside it has content, fill, or border.
-            bool mergeActive = false;
-            for (int r = merge.Start.Row; r <= merge.End.Row && !mergeActive; r++)
+            bool hasContent = false;
+            bool hasStyle = false;
+            for (int r = merge.Start.Row; r <= merge.End.Row && !hasContent; r++)
             {
                 for (int c = merge.Start.Column; c <= merge.End.Column; c++)
                 {
                     if (cells.TryGetValue(new CellAddress(r, c), out ParsedCell? cell))
                     {
-                        ExcelCellStyle style = styleSheet.GetStyle(cell.StyleIndex);
-                        if (cell.Kind != OpenXmlCellKind.Empty ||
-                            !string.IsNullOrEmpty(cell.Formula) ||
-                            style.FillColor.HasValue ||
-                            style.Border.HasAnyBorder)
+                        if (cell.Kind != OpenXmlCellKind.Empty || !string.IsNullOrEmpty(cell.Formula))
                         {
-                            mergeActive = true;
+                            hasContent = true;
                             break;
+                        }
+
+                        ExcelCellStyle style = styleSheet.GetStyle(cell.StyleIndex);
+                        if (style.FillColor.HasValue || style.Border.HasAnyBorder)
+                        {
+                            hasStyle = true;
                         }
                     }
                 }
             }
 
-            if (mergeActive)
+            if (hasContent)
             {
-                Expand(merge.Start.Row, merge.Start.Column);
-                Expand(merge.End.Row, merge.End.Column);
+                ExpandContent(merge.End.Row, merge.End.Column);
+                ExpandStyled(merge.End.Row, merge.End.Column);
+            }
+            else if (hasStyle)
+            {
+                ExpandStyled(merge.End.Row, merge.End.Column);
             }
         }
 
         foreach (ExcelDrawingImage img in images)
         {
-            Expand(img.FromRow, img.FromCol);
+            ExpandContent(img.FromRow, img.FromCol);
+            ExpandStyled(img.FromRow, img.FromCol);
             if (img.ToRow.HasValue && img.ToCol.HasValue)
             {
-                Expand(img.ToRow.Value, img.ToCol.Value);
+                ExpandContent(img.ToRow.Value, img.ToCol.Value);
+                ExpandStyled(img.ToRow.Value, img.ToCol.Value);
             }
         }
 
-        if (maxRow == 0 || maxCol == 0)
+        if (styledMaxRow == 0 || styledMaxCol == 0)
         {
             return (1, 1, 1, 1, true);
         }
 
-        // Start from row 1 / col 1 only if top-left margin offset matters?
-        // Excel starts printing from A1 (row 1, col 1) when Print_Area is unset so top/left visual spacing matches Excel Print Preview.
+        // Guard against real-world spreadsheets where an entire column was formatted with borders/fills
+        // thousands of rows past the last cell containing actual content or images.
+        int maxRow = contentMaxRow > 0 && (styledMaxRow - contentMaxRow) > maxTrailingEmptyStyledRows
+            ? contentMaxRow
+            : styledMaxRow;
+        int maxCol = contentMaxCol > 0 && (styledMaxCol - contentMaxCol) > maxTrailingEmptyStyledCols
+            ? contentMaxCol
+            : styledMaxCol;
+
         return (1, maxRow, 1, maxCol, false);
     }
 

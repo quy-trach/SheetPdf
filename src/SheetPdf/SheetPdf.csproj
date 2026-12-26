@@ -7,7 +7,7 @@
 
     <!-- NuGet Package Metadata -->
     <PackageId>SheetPdf</PackageId>
-    <Version>0.2.0-alpha</Version>
+    <Version>0.3.0-alpha</Version>
     <Authors>Quy Doan</Authors>
     <Copyright>Copyright (c) 2026 Quy Doan</Copyright>
     <Description>Zero-dependency pure C# (.NET 10) unified Excel (.xlsx) and PDF (ISO 32000) library with built-in TrueType (.ttf/.ttc) Unicode support.</Description>

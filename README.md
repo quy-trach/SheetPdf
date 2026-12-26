@@ -2,7 +2,7 @@
 
 **Zero-dependency, pure C# (.NET 10) unified Excel (`.xlsx`) & PDF (`ISO 32000`) library — MIT Licensed forever.**
 
-> **Status:** `v0.2.0-alpha` (Active Development — Phase 1 Pure C# Excel Core & Phase 2 Pure C# PDF + Unicode Core Complete; Phase 3 Excel-to-PDF Bridge Next). See [`docs/PLAN.md`](docs/PLAN.md) for current milestone progress.
+> **Status:** `v0.3.0-alpha` (Active Development — Phase 1 Excel Core, Phase 2 PDF + TrueType Unicode Core, and Phase 3 Unified Excel-to-PDF Bridge Complete; Phase 4 Benchmarks & `v1.0.0` Release Next). See [`docs/PLAN.md`](docs/PLAN.md) for current milestone progress.
 
 ---
 
@@ -36,10 +36,16 @@ rendered.ToPdf("invoice_out.pdf", new PdfExportOptions
     FitToPagesWide = true
 });
 
-// 2. Template-free 1-line Excel Export (POCOs, records, or dictionaries)
+// 2. Standalone .xlsx -> .pdf conversion (zero temp files)
+ExcelToPdfConverter.Convert("report.xlsx", "report.pdf", new PdfExportOptions
+{
+    FitToPagesWide = true
+});
+
+// 3. Template-free 1-line Excel Export (POCOs, records, or dictionaries)
 ExcelExporter.Write(orders, "orders.xlsx");
 
-// 3. Enterprise Excel Import
+// 4. Enterprise Excel Import
 var imported = ExcelImporter.Read<LeaveRow>("upload.xlsx", new ExcelImportOptions
 {
     HeaderRow = 2,
