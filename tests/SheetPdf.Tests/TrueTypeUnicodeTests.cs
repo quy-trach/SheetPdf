@@ -56,7 +56,7 @@ public sealed class TrueTypeUnicodeTests
         string cmapText = Encoding.ASCII.GetString(PdfFontEmbedder.BuildToUnicodeCMap(glyphMap));
         Assert.Contains("100 beginbfchar\n", cmapText, StringComparison.Ordinal);
         Assert.Contains("50 beginbfchar\n", cmapText, StringComparison.Ordinal);
-        Assert.Equal(3, Regex.Matches(cmapText, @"beginbfchar\n").Count);
+        Assert.Equal(3, Regex.Count(cmapText, @"beginbfchar\n"));
         Assert.Contains("<00FA> <D840DC00>\n", cmapText, StringComparison.Ordinal);
 
         // Verify PDF embedding works end-to-end with supplementary plane Rune
