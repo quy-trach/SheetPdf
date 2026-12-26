@@ -78,20 +78,21 @@ public sealed class TrueTypeUnicodeTests
     }
 
     [Fact]
-    public void SystemTrueTypeFont_NormalizesVietnameseNfdToNfc_DeduplicatesAcrossPages_AndProducesExactXref()
+    public void VietnameseNfdToNfc_MultiPageDeduplication_AndExactXref_WorkWithSyntheticFormat4Font()
     {
-        string? latinFontPath = FindSystemLatinUnicodeFont();
-        Assert.False(string.IsNullOrEmpty(latinFontPath), "Expected a system TrueType Latin/Vietnamese font on Windows or Linux.");
+        // 100% self-contained in-memory TrueType (cmap Format 4) test: runs deterministically
+        // on every OS (including fontless Linux/Docker CI containers).
+        PdfFont font = PdfFont.FromBytes(BuildMinimalVietnameseFormat4Ttf());
 
-        PdfFont font = PdfFont.FromFile(latinFontPath);
-        Assert.True(font.UnitsPerEm > 0);
-        Assert.True(font.GlyphCount > 100);
+        Assert.Equal("SyntheticViSans", font.FamilyName);
+        Assert.Equal(1000, font.UnitsPerEm);
         Assert.True(font.HasGlyph('A'));
         Assert.True(font.HasGlyph('\u0110')); // Đ
+        Assert.True(font.HasGlyph('\u1EBF')); // ế
         Assert.True(font.HasGlyph('\u1EC7')); // ệ
 
         // NFD (decomposed combining marks) vs NFC (precomposed) MUST measure & render identically!
-        string nfc = "Ti\u1EBFng Vi\u1EC7t — H\u00F3a \u0111\u01A1n GTGT";
+        string nfc = "Ti\u1EBFng Vi\u1EC7t \u2014 H\u00F3a \u0111\u01A1n GTGT";
         string nfd = nfc.Normalize(NormalizationForm.FormD);
         Assert.NotEqual(nfc, nfd);
 
@@ -112,8 +113,41 @@ public sealed class TrueTypeUnicodeTests
         // Multi-page sharing: font must be embedded ONLY ONCE across both pages!
         byte[] twoPagePdf = PdfDocument.Create(pdf =>
         {
-            pdf.AddPage().DrawText("Trang 1: Hóa đơn giá trị gia tăng", 40, 60, 12, font);
-            pdf.AddPage().DrawText("Trang 2: Tổng cộng thanh toán — Đã kiểm duyệt", 40, 60, 12, font);
+            pdf.AddPage().DrawText("Trang 1: H\u00F3a \u0111\u01A1n GTGT", 40, 60, 12, font);
+            pdf.AddPage().DrawText("Trang 2: Ti\u1EBFng Vi\u1EC7t \u2014 \u0110\u00E3 duy\u1EC7t", 40, 60, 12, font);
+        }).ToBytes();
+
+        string latin1 = Encoding.Latin1.GetString(twoPagePdf);
+        Assert.Single(Regex.Matches(latin1, @"/Subtype /Type0"));
+        Assert.Single(Regex.Matches(latin1, @"/Subtype /CIDFontType2"));
+        AssertValidXrefTable(twoPagePdf);
+    }
+
+    [Fact]
+    public void SystemTrueTypeFont_NormalizesVietnameseNfdToNfc_DeduplicatesAcrossPages_AndProducesExactXref()
+    {
+        string? latinFontPath = FindSystemLatinUnicodeFont();
+        if (latinFontPath is null)
+        {
+            // Minimal Linux/Docker CI runners may ship without pre-installed Vietnamese TrueType fonts.
+            return;
+        }
+
+        PdfFont font = PdfFont.FromFile(latinFontPath);
+        Assert.True(font.UnitsPerEm > 0);
+        Assert.True(font.GlyphCount > 100);
+        Assert.True(font.HasGlyph('A'));
+        Assert.True(font.HasGlyph('\u0110')); // Đ
+        Assert.True(font.HasGlyph('\u1EC7')); // ệ
+
+        string nfc = "Ti\u1EBFng Vi\u1EC7t \u2014 H\u00F3a \u0111\u01A1n GTGT";
+        string nfd = nfc.Normalize(NormalizationForm.FormD);
+        Assert.Equal(font.MeasureTextWidth(nfc, 12), font.MeasureTextWidth(nfd, 12), precision: 6);
+
+        byte[] twoPagePdf = PdfDocument.Create(pdf =>
+        {
+            pdf.AddPage().DrawText(nfc, 40, 60, 12, font);
+            pdf.AddPage().DrawText(nfd, 40, 60, 12, font);
         }).ToBytes();
 
         string latin1 = Encoding.Latin1.GetString(twoPagePdf);
@@ -375,10 +409,37 @@ public sealed class TrueTypeUnicodeTests
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
             "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
             "/System/Library/Fonts/Supplemental/Arial.ttf"
         ];
 
-        return candidates.FirstOrDefault(File.Exists);
+        string? direct = candidates.FirstOrDefault(File.Exists);
+        if (direct is not null)
+        {
+            return direct;
+        }
+
+        const string linuxFontRoot = "/usr/share/fonts";
+        if (Directory.Exists(linuxFontRoot))
+        {
+            foreach (string path in Directory.EnumerateFiles(linuxFontRoot, "*.ttf", SearchOption.AllDirectories))
+            {
+                try
+                {
+                    PdfFont probe = PdfFont.FromFile(path);
+                    if (probe.HasGlyph('A') && probe.HasGlyph('\u0110') && probe.HasGlyph('\u1EC7'))
+                    {
+                        return path;
+                    }
+                }
+                catch
+                {
+                    // Skip unreadable or non-Unicode system fonts during discovery.
+                }
+            }
+        }
+
+        return null;
     }
 
     private static string? FindSystemLatinUnicodeBoldFont()
@@ -496,6 +557,130 @@ public sealed class TrueTypeUnicodeTests
         BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(14, 2), (ushort)famBytes.Length);
         BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(16, 2), 0);
         // Record 1: PostScriptName
+        BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(18, 2), 3);
+        BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(20, 2), 1);
+        BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(22, 2), 0x0409);
+        BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(24, 2), 6);
+        BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(26, 2), (ushort)psBytes.Length);
+        BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(28, 2), (ushort)famBytes.Length);
+
+        famBytes.CopyTo(name.AsSpan(strOffset));
+        psBytes.CopyTo(name.AsSpan(strOffset + famBytes.Length));
+
+        return TrueTypeTableDirectory.AssembleTtf(
+        [
+            ("head", head),
+            ("hhea", hhea),
+            ("maxp", maxp),
+            ("hmtx", hmtx),
+            ("cmap", cmap),
+            ("name", name)
+        ]);
+    }
+
+    /// <summary>
+    /// Constructs a minimal, binary-valid SFNT TrueType font using <c>cmap</c> Format 4 covering ASCII
+    /// and Vietnamese precomposed characters so cross-platform CI runs without OS fonts.
+    /// </summary>
+    private static byte[] BuildMinimalVietnameseFormat4Ttf()
+    {
+        // Map ASCII 0x0020..0x007E (95 chars -> GIDs 1..95) plus discrete Vietnamese & punctuation segments.
+        ushort[] extraChars =
+        [
+            0x00E3, // ã -> GID 96
+            0x00F3, // ó -> GID 97
+            0x0110, // Đ -> GID 98
+            0x0111, // đ -> GID 99
+            0x01A1, // ơ -> GID 100
+            0x1EBF, // ế -> GID 101
+            0x1EC7, // ệ -> GID 102
+            0x2014  // — -> GID 103
+        ];
+
+        int numGlyphs = 1 + 95 + extraChars.Length; // 104 glyphs (0..103)
+
+        byte[] head = new byte[54];
+        BinaryPrimitives.WriteUInt32BigEndian(head.AsSpan(0, 4), 0x00010000);
+        BinaryPrimitives.WriteUInt32BigEndian(head.AsSpan(12, 4), 0x5F0F3CF5);
+        BinaryPrimitives.WriteUInt16BigEndian(head.AsSpan(18, 2), 1000);
+        BinaryPrimitives.WriteInt16BigEndian(head.AsSpan(38, 2), -200);
+        BinaryPrimitives.WriteInt16BigEndian(head.AsSpan(40, 2), 1000);
+        BinaryPrimitives.WriteInt16BigEndian(head.AsSpan(42, 2), 800);
+
+        byte[] hhea = new byte[36];
+        BinaryPrimitives.WriteUInt32BigEndian(hhea.AsSpan(0, 4), 0x00010000);
+        BinaryPrimitives.WriteInt16BigEndian(hhea.AsSpan(4, 2), 800);
+        BinaryPrimitives.WriteInt16BigEndian(hhea.AsSpan(6, 2), -200);
+        BinaryPrimitives.WriteUInt16BigEndian(hhea.AsSpan(34, 2), (ushort)numGlyphs);
+
+        byte[] maxp = new byte[6];
+        BinaryPrimitives.WriteUInt32BigEndian(maxp.AsSpan(0, 4), 0x00005000);
+        BinaryPrimitives.WriteUInt16BigEndian(maxp.AsSpan(4, 2), (ushort)numGlyphs);
+
+        byte[] hmtx = new byte[numGlyphs * 4];
+        for (int g = 0; g < numGlyphs; g++)
+        {
+            ushort w = g == 1 ? (ushort)280 : (ushort)(520 + (g % 5) * 20);
+            BinaryPrimitives.WriteUInt16BigEndian(hmtx.AsSpan(g * 4, 2), w);
+        }
+
+        // cmap Format 4: 1 ASCII range + extraChars.Length single-char segments + 1 sentinel (0xFFFF)
+        int segCount = 1 + extraChars.Length + 1;
+        int subtableLen = 16 + (segCount * 8);
+        byte[] cmap = new byte[12 + subtableLen];
+        BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(2, 2), 1);  // numSubtables
+        BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(4, 2), 3);  // Windows
+        BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(6, 2), 1);  // Unicode BMP
+        BinaryPrimitives.WriteUInt32BigEndian(cmap.AsSpan(8, 4), 12); // subtable offset
+
+        int sub = 12;
+        BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(sub, 2), 4);
+        BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(sub + 2, 2), (ushort)subtableLen);
+        BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(sub + 6, 2), (ushort)(segCount * 2));
+
+        ushort[] starts = new ushort[segCount];
+        ushort[] ends = new ushort[segCount];
+        short[] deltas = new short[segCount];
+
+        starts[0] = 0x0020;
+        ends[0] = 0x007E;
+        deltas[0] = unchecked((short)(1 - 0x0020));
+
+        for (int i = 0; i < extraChars.Length; i++)
+        {
+            starts[i + 1] = extraChars[i];
+            ends[i + 1] = extraChars[i];
+            int targetGid = 96 + i;
+            deltas[i + 1] = unchecked((short)(targetGid - extraChars[i]));
+        }
+
+        starts[segCount - 1] = 0xFFFF;
+        ends[segCount - 1] = 0xFFFF;
+        deltas[segCount - 1] = 1;
+
+        int offEnd = sub + 14;
+        int offStart = offEnd + (segCount * 2) + 2; // +2 for reservedPad
+        int offDelta = offStart + (segCount * 2);
+        // idRangeOffset bytes remain 0 (all segments use direct idDelta mapping).
+
+        for (int i = 0; i < segCount; i++)
+        {
+            BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(offEnd + (i * 2), 2), ends[i]);
+            BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(offStart + (i * 2), 2), starts[i]);
+            BinaryPrimitives.WriteInt16BigEndian(cmap.AsSpan(offDelta + (i * 2), 2), deltas[i]);
+        }
+
+        byte[] famBytes = Encoding.BigEndianUnicode.GetBytes("SyntheticViSans");
+        byte[] psBytes = Encoding.BigEndianUnicode.GetBytes("SyntheticViSans-Regular");
+        int strOffset = 6 + (2 * 12);
+        byte[] name = new byte[strOffset + famBytes.Length + psBytes.Length];
+        BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(2, 2), 2);
+        BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(4, 2), (ushort)strOffset);
+        BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(6, 2), 3);
+        BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(8, 2), 1);
+        BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(10, 2), 0x0409);
+        BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(12, 2), 1);
+        BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(14, 2), (ushort)famBytes.Length);
         BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(18, 2), 3);
         BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(20, 2), 1);
         BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(22, 2), 0x0409);
