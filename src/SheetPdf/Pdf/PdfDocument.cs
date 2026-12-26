@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using SheetPdf.Pdf;
+using SheetPdf.Pdf.Fonts;
 
 namespace SheetPdf;
 
@@ -120,6 +121,40 @@ public sealed class PdfDocument
             }
         }
 
+        // Deduplicate TrueType fonts across all pages, unioning their used GID -> Unicode maps.
+        var trueTypeFontOrder = new List<PdfFont>();
+        var mergedTrueTypeGlyphs = new Dictionary<PdfFont, Dictionary<ushort, int>>(ReferenceEqualityComparer.Instance);
+        foreach (PdfPageCanvas page in _pages)
+        {
+            foreach (PdfFont font in page.UsedTrueTypeFonts)
+            {
+                if (!mergedTrueTypeGlyphs.TryGetValue(font, out Dictionary<ushort, int>? glyphMap))
+                {
+                    glyphMap = [];
+                    mergedTrueTypeGlyphs[font] = glyphMap;
+                    trueTypeFontOrder.Add(font);
+                }
+
+                foreach (KeyValuePair<ushort, int> kv in page.GetUsedGlyphs(font))
+                {
+                    if (!glyphMap.TryGetValue(kv.Key, out int existingCp) || (existingCp == 0x00A0 && kv.Value == 0x0020))
+                    {
+                        glyphMap[kv.Key] = kv.Value;
+                    }
+                }
+            }
+        }
+
+        var trueTypeFontObjectIds = new Dictionary<PdfFont, int>(ReferenceEqualityComparer.Instance);
+        foreach (PdfFont font in trueTypeFontOrder)
+        {
+            trueTypeFontObjectIds[font] = PdfFontEmbedder.Embed(
+                writer,
+                font,
+                mergedTrueTypeGlyphs[font],
+                CompressStreams);
+        }
+
         // Emit each page and its content stream.
         var pageObjectIds = new List<int>(_pages.Count);
         foreach (PdfPageCanvas page in _pages)
@@ -130,7 +165,7 @@ public sealed class PdfDocument
                 payload: contentBytes,
                 compress: CompressStreams);
 
-            string resources = BuildPageResources(page, standardFontObjectIds);
+            string resources = BuildPageResources(page, standardFontObjectIds, trueTypeFontObjectIds);
             string mediaBox = string.Create(
                 CultureInfo.InvariantCulture,
                 $"[0 0 {PdfFormatting.FormatNumber(page.Width)} {PdfFormatting.FormatNumber(page.Height)}]");
@@ -187,21 +222,28 @@ public sealed class PdfDocument
 
     private static string BuildPageResources(
         PdfPageCanvas page,
-        Dictionary<PdfStandardFont, int> standardFontObjectIds)
+        Dictionary<PdfStandardFont, int> standardFontObjectIds,
+        Dictionary<PdfFont, int> trueTypeFontObjectIds)
     {
-        if (page.UsedStandardFonts.Count == 0)
+        if (page.UsedStandardFonts.Count == 0 && page.UsedTrueTypeFonts.Count == 0)
         {
             return "<< >>";
         }
 
-        var orderedFonts = page.UsedStandardFonts.OrderBy(static f => (int)f);
         var sb = new StringBuilder();
         sb.Append("<< /Font <<");
 
-        foreach (PdfStandardFont font in orderedFonts)
+        foreach (PdfStandardFont font in page.UsedStandardFonts.OrderBy(static f => (int)f))
         {
             string resName = PdfStandardFontMetrics.GetResourceName(font);
             int objId = standardFontObjectIds[font];
+            sb.AppendFormat(CultureInfo.InvariantCulture, " /{0} {1} 0 R", resName, objId);
+        }
+
+        foreach (PdfFont font in page.UsedTrueTypeFonts)
+        {
+            string resName = page.GetTrueTypeFontResourceName(font);
+            int objId = trueTypeFontObjectIds[font];
             sb.AppendFormat(CultureInfo.InvariantCulture, " /{0} {1} 0 R", resName, objId);
         }
 
