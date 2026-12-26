@@ -108,6 +108,9 @@ public sealed class TemplateOptions
     {
         RegisterFormatter(DateTemplateFormatter.Instance);
         RegisterFormatter(NumberTemplateFormatter.Instance);
+        RegisterFormatter(CurrencyTemplateFormatter.Instance);
+        RegisterFormatter(VietnameseWordsTemplateFormatter.Instance);
+        RegisterFormatter(EnglishWordsTemplateFormatter.Instance);
     }
 
     /// <summary>
