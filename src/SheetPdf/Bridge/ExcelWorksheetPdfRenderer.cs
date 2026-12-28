@@ -29,6 +29,7 @@ internal sealed class ExcelWorksheetPdfRenderer
         PdfExportOptions effectiveOptions = options ?? new PdfExportOptions();
         ExcelStyleSheet styleSheet = ExcelStyleSheet.Load(workbook);
         FontRegistry? fonts = ResolveFontRegistry(effectiveOptions);
+        RenderFontCache? fontCache = fonts is not null ? new RenderFontCache(fonts) : null;
 
         List<(WorksheetDescriptor Descriptor, int OriginalIndex)> targetSheets = SelectTargetWorksheets(workbook, effectiveOptions);
         if (targetSheets.Count == 0)
@@ -42,7 +43,7 @@ internal sealed class ExcelWorksheetPdfRenderer
         foreach ((WorksheetDescriptor desc, int origIndex) in targetSheets)
         {
             ExcelWorksheetModel model = ExcelWorksheetModel.Load(workbook, desc, origIndex, styleSheet, workbookDoc);
-            SheetRenderPlan plan = BuildSheetRenderPlan(model, styleSheet, fonts, effectiveOptions, formulaValueResolver);
+            SheetRenderPlan plan = BuildSheetRenderPlan(model, styleSheet, fontCache, effectiveOptions, formulaValueResolver);
             sheetPlans.Add(plan);
         }
 
@@ -70,7 +71,7 @@ internal sealed class ExcelWorksheetPdfRenderer
             {
                 currentPageNumber++;
                 PdfPageCanvas canvas = document.AddPage(plan.PageSize);
-                DrawPage(canvas, plan, plan.Pages[sheetPageIdx], currentPageNumber, totalPages, isFirstPageOfSheet: sheetPageIdx == 0, fonts, effectiveOptions);
+                DrawPage(canvas, plan, plan.Pages[sheetPageIdx], currentPageNumber, totalPages, isFirstPageOfSheet: sheetPageIdx == 0, fontCache, effectiveOptions);
             }
         }
 
@@ -121,7 +122,7 @@ internal sealed class ExcelWorksheetPdfRenderer
     private static SheetRenderPlan BuildSheetRenderPlan(
         ExcelWorksheetModel model,
         ExcelStyleSheet styleSheet,
-        FontRegistry? fonts,
+        RenderFontCache? fonts,
         PdfExportOptions options,
         Func<WorksheetDescriptor, CellAddress, double?>? formulaValueResolver)
     {
@@ -511,7 +512,7 @@ internal sealed class ExcelWorksheetPdfRenderer
         int pageNumber,
         int totalPages,
         bool isFirstPageOfSheet,
-        FontRegistry? fonts,
+        RenderFontCache? fonts,
         PdfExportOptions options)
     {
         List<int> pageRows = slice.AllRows;
@@ -769,7 +770,7 @@ internal sealed class ExcelWorksheetPdfRenderer
         SheetRenderPlan plan,
         List<(int Row, double TopY, double Height)> rowSlots,
         Dictionary<int, (double TopY, double Height)> rowSlotMap,
-        FontRegistry? fonts)
+        RenderFontCache? fonts)
     {
         foreach ((int r, double topY, double rowH) in rowSlots)
         {
@@ -835,8 +836,10 @@ internal sealed class ExcelWorksheetPdfRenderer
                 double ascentOffset = scaledFontSize * 0.80;
                 double clipInset = Math.Min(1.0 * plan.Scale, clipW * 0.1);
 
-                canvas.WithClip(clipX + clipInset, y, Math.Max(0.5, clipW - (2.0 * clipInset)), h, clipped =>
+                canvas.SaveState();
+                try
                 {
+                    canvas.ClipRectangle(clipX + clipInset, y, Math.Max(0.5, clipW - (2.0 * clipInset)), h);
                     for (int li = 0; li < cellInfo.Lines.Count; li++)
                     {
                         string line = cellInfo.Lines[li];
@@ -847,7 +850,7 @@ internal sealed class ExcelWorksheetPdfRenderer
 
                         double baselineY = startY + (li * lineH) + ascentOffset;
                         DrawStyledLine(
-                            clipped,
+                            canvas,
                             line,
                             textBoxX,
                             baselineY,
@@ -858,7 +861,11 @@ internal sealed class ExcelWorksheetPdfRenderer
                             cellInfo.TextColor,
                             fonts);
                     }
-                });
+                }
+                finally
+                {
+                    canvas.RestoreState();
+                }
             }
         }
     }
@@ -1016,7 +1023,7 @@ internal sealed class ExcelWorksheetPdfRenderer
         int pageNumber,
         int totalPages,
         bool isFirstPageOfSheet,
-        FontRegistry? fonts,
+        RenderFontCache? fonts,
         PdfExportOptions options)
     {
         const double hfFontSize = 8.5;
@@ -1113,7 +1120,7 @@ internal sealed class ExcelWorksheetPdfRenderer
         int pageNumber,
         int totalPages,
         string sheetName,
-        FontRegistry? fonts)
+        RenderFontCache? fonts)
     {
         (string left, string center, string right) = ParseExcelHeaderFooter(
             rawHeaderFooter,
@@ -1147,7 +1154,7 @@ internal sealed class ExcelWorksheetPdfRenderer
         PdfTextAlignment alignment,
         ExcelFontStyle font,
         PdfColor color,
-        FontRegistry? fonts)
+        RenderFontCache? fonts)
     {
         string normalized = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
         string[] lines = normalized.Split('\n');
@@ -1265,20 +1272,43 @@ internal sealed class ExcelWorksheetPdfRenderer
         PdfTextAlignment alignment,
         ExcelFontStyle fontStyle,
         PdfColor color,
-        FontRegistry? fonts)
+        RenderFontCache? fonts)
     {
-        double textWidth;
+        bool needsWidth = alignment != PdfTextAlignment.Left || fontStyle.Underline || fontStyle.Strikethrough;
+        double textWidth = 0.0;
+        double drawX;
+
         if (fonts is not null)
         {
-            IReadOnlyList<PdfFont> chain = fonts.ResolveChain(fontStyle.Name, fontStyle.Bold, fontStyle.Italic);
-            textWidth = FontRegistry.MeasureTextWidth(text, fontSize, chain);
-            canvas.DrawText(text, x, baselineY, maxWidth, fontSize, alignment, chain, color);
+            IReadOnlyList<PdfFont> chain = fonts.Resolve(fontStyle);
+            if (needsWidth)
+            {
+                textWidth = FontRegistry.MeasureTextWidth(text, fontSize, chain);
+            }
+
+            drawX = alignment switch
+            {
+                PdfTextAlignment.Center => x + ((maxWidth - textWidth) / 2.0),
+                PdfTextAlignment.Right => x + maxWidth - textWidth,
+                _ => x
+            };
+            canvas.DrawText(text, drawX, baselineY, fontSize, chain, color);
         }
         else
         {
             PdfStandardFont stdFont = ResolveStandardFont(fontStyle);
-            textWidth = PdfPageCanvas.MeasureTextWidth(text, fontSize, stdFont);
-            canvas.DrawText(text, x, baselineY, maxWidth, fontSize, alignment, stdFont, color);
+            if (needsWidth)
+            {
+                textWidth = PdfPageCanvas.MeasureTextWidth(text, fontSize, stdFont);
+            }
+
+            drawX = alignment switch
+            {
+                PdfTextAlignment.Center => x + ((maxWidth - textWidth) / 2.0),
+                PdfTextAlignment.Right => x + maxWidth - textWidth,
+                _ => x
+            };
+            canvas.DrawText(text, drawX, baselineY, fontSize, stdFont, color);
         }
 
         if (!fontStyle.Underline && !fontStyle.Strikethrough)
@@ -1286,24 +1316,18 @@ internal sealed class ExcelWorksheetPdfRenderer
             return;
         }
 
-        double lineStartX = alignment switch
-        {
-            PdfTextAlignment.Center => x + ((maxWidth - textWidth) / 2.0),
-            PdfTextAlignment.Right => x + maxWidth - textWidth,
-            _ => x
-        };
         double lineThickness = Math.Max(0.35, fontSize * 0.055);
 
         if (fontStyle.Underline)
         {
             double underlineY = baselineY + (fontSize * 0.14);
-            canvas.DrawLine(lineStartX, underlineY, lineStartX + textWidth, underlineY, color, lineThickness);
+            canvas.DrawLine(drawX, underlineY, drawX + textWidth, underlineY, color, lineThickness);
         }
 
         if (fontStyle.Strikethrough)
         {
             double strikeY = baselineY - (fontSize * 0.28);
-            canvas.DrawLine(lineStartX, strikeY, lineStartX + textWidth, strikeY, color, lineThickness);
+            canvas.DrawLine(drawX, strikeY, drawX + textWidth, strikeY, color, lineThickness);
         }
     }
 
@@ -1312,11 +1336,11 @@ internal sealed class ExcelWorksheetPdfRenderer
         double maxWidth,
         double fontSize,
         ExcelFontStyle fontStyle,
-        FontRegistry? fonts)
+        RenderFontCache? fonts)
     {
         if (fonts is not null)
         {
-            IReadOnlyList<PdfFont> chain = fonts.ResolveChain(fontStyle.Name, fontStyle.Bold, fontStyle.Italic);
+            IReadOnlyList<PdfFont> chain = fonts.Resolve(fontStyle);
             return PdfTextWrapper.Wrap(text, maxWidth, fontSize, chain);
         }
 
@@ -1327,15 +1351,49 @@ internal sealed class ExcelWorksheetPdfRenderer
         string text,
         double fontSize,
         ExcelFontStyle fontStyle,
-        FontRegistry? fonts)
+        RenderFontCache? fonts)
     {
         if (fonts is not null)
         {
-            IReadOnlyList<PdfFont> chain = fonts.ResolveChain(fontStyle.Name, fontStyle.Bold, fontStyle.Italic);
+            IReadOnlyList<PdfFont> chain = fonts.Resolve(fontStyle);
             return FontRegistry.MeasureTextWidth(text, fontSize, chain);
         }
 
         return PdfPageCanvas.MeasureTextWidth(text, fontSize, ResolveStandardFont(fontStyle));
+    }
+
+    private sealed class RenderFontCache(FontRegistry registry)
+    {
+        private readonly Dictionary<FontCacheKey, IReadOnlyList<PdfFont>> _chains = [];
+
+        public IReadOnlyList<PdfFont> Resolve(ExcelFontStyle style)
+        {
+            FontCacheKey key = new(style.Name ?? string.Empty, style.Bold, style.Italic);
+            if (!_chains.TryGetValue(key, out IReadOnlyList<PdfFont>? chain))
+            {
+                chain = registry.ResolveChain(style.Name, style.Bold, style.Italic);
+                _chains[key] = chain;
+            }
+
+            return chain;
+        }
+
+        private readonly struct FontCacheKey(string family, bool bold, bool italic) : IEquatable<FontCacheKey>
+        {
+            public string Family { get; } = family;
+            public bool Bold { get; } = bold;
+            public bool Italic { get; } = italic;
+
+            public bool Equals(FontCacheKey other) =>
+                Bold == other.Bold &&
+                Italic == other.Italic &&
+                string.Equals(Family, other.Family, StringComparison.OrdinalIgnoreCase);
+
+            public override bool Equals(object? obj) => obj is FontCacheKey other && Equals(other);
+
+            public override int GetHashCode() =>
+                HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(Family), Bold, Italic);
+        }
     }
 
     private static PdfStandardFont ResolveStandardFont(ExcelFontStyle style) =>

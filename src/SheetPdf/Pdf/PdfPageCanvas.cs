@@ -91,13 +91,14 @@ public sealed class PdfPageCanvas
         ValidateNonNegative(height, nameof(height));
 
         double pdfY = ToPdfRectY(y, height);
-        _content.AppendFormat(
-            CultureInfo.InvariantCulture,
-            "{0} {1} {2} {3} re W n\n",
-            PdfFormatting.FormatNumber(x),
-            PdfFormatting.FormatNumber(pdfY),
-            PdfFormatting.FormatNumber(width),
-            PdfFormatting.FormatNumber(height));
+        PdfFormatting.AppendNumber(_content, x);
+        _content.Append(' ');
+        PdfFormatting.AppendNumber(_content, pdfY);
+        _content.Append(' ');
+        PdfFormatting.AppendNumber(_content, width);
+        _content.Append(' ');
+        PdfFormatting.AppendNumber(_content, height);
+        _content.Append(" re W n\n");
     }
 
     /// <summary>
@@ -139,13 +140,14 @@ public sealed class PdfPageCanvas
         ValidatePositive(lineWidth, nameof(lineWidth));
 
         EnsureStrokeState(color, lineWidth, lineStyle);
-        _content.AppendFormat(
-            CultureInfo.InvariantCulture,
-            "{0} {1} m {2} {3} l S\n",
-            PdfFormatting.FormatNumber(x1),
-            PdfFormatting.FormatNumber(ToPdfY(y1)),
-            PdfFormatting.FormatNumber(x2),
-            PdfFormatting.FormatNumber(ToPdfY(y2)));
+        PdfFormatting.AppendNumber(_content, x1);
+        _content.Append(' ');
+        PdfFormatting.AppendNumber(_content, ToPdfY(y1));
+        _content.Append(" m ");
+        PdfFormatting.AppendNumber(_content, x2);
+        _content.Append(' ');
+        PdfFormatting.AppendNumber(_content, ToPdfY(y2));
+        _content.Append(" l S\n");
     }
 
     /// <summary>
@@ -210,14 +212,16 @@ public sealed class PdfPageCanvas
         };
 
         double pdfY = ToPdfRectY(y, height);
-        _content.AppendFormat(
-            CultureInfo.InvariantCulture,
-            "{0} {1} {2} {3} re {4}\n",
-            PdfFormatting.FormatNumber(x),
-            PdfFormatting.FormatNumber(pdfY),
-            PdfFormatting.FormatNumber(width),
-            PdfFormatting.FormatNumber(height),
-            paintOp);
+        PdfFormatting.AppendNumber(_content, x);
+        _content.Append(' ');
+        PdfFormatting.AppendNumber(_content, pdfY);
+        _content.Append(' ');
+        PdfFormatting.AppendNumber(_content, width);
+        _content.Append(' ');
+        PdfFormatting.AppendNumber(_content, height);
+        _content.Append(" re ");
+        _content.Append(paintOp);
+        _content.Append('\n');
     }
 
     /// <summary>
@@ -305,14 +309,17 @@ public sealed class PdfPageCanvas
         string resourceName = PdfStandardFontMetrics.GetResourceName(font);
         string encoded = PdfFormatting.FormatWinAnsiLiteralString(text);
 
-        _content.AppendFormat(
-            CultureInfo.InvariantCulture,
-            "BT /{0} {1} Tf {2} {3} Td {4} Tj ET\n",
-            resourceName,
-            PdfFormatting.FormatNumber(fontSize),
-            PdfFormatting.FormatNumber(x),
-            PdfFormatting.FormatNumber(ToPdfY(baselineY)),
-            encoded);
+        _content.Append("BT /");
+        _content.Append(resourceName);
+        _content.Append(' ');
+        PdfFormatting.AppendNumber(_content, fontSize);
+        _content.Append(" Tf ");
+        PdfFormatting.AppendNumber(_content, x);
+        _content.Append(' ');
+        PdfFormatting.AppendNumber(_content, ToPdfY(baselineY));
+        _content.Append(" Td ");
+        _content.Append(encoded);
+        _content.Append(" Tj ET\n");
     }
 
     /// <summary>
@@ -383,7 +390,16 @@ public sealed class PdfPageCanvas
         (string resourceName, Dictionary<ushort, int> usedGlyphs) = RegisterTrueTypeFont(font);
         EnsureFillColor(color ?? PdfColor.Black);
 
-        var hexGlyphs = new StringBuilder(normalized.Length * 4);
+        _content.Append("BT /");
+        _content.Append(resourceName);
+        _content.Append(' ');
+        PdfFormatting.AppendNumber(_content, fontSize);
+        _content.Append(" Tf ");
+        PdfFormatting.AppendNumber(_content, x);
+        _content.Append(' ');
+        PdfFormatting.AppendNumber(_content, ToPdfY(baselineY));
+        _content.Append(" Td <");
+
         foreach (Rune rune in normalized.EnumerateRunes())
         {
             ushort gid = font.GetGlyphId(rune.Value);
@@ -395,17 +411,10 @@ public sealed class PdfPageCanvas
                 }
             }
 
-            hexGlyphs.Append(gid.ToString("X4", CultureInfo.InvariantCulture));
+            PdfFormatting.AppendHex4(_content, gid);
         }
 
-        _content.AppendFormat(
-            CultureInfo.InvariantCulture,
-            "BT /{0} {1} Tf {2} {3} Td <{4}> Tj ET\n",
-            resourceName,
-            PdfFormatting.FormatNumber(fontSize),
-            PdfFormatting.FormatNumber(x),
-            PdfFormatting.FormatNumber(ToPdfY(baselineY)),
-            hexGlyphs);
+        _content.Append("> Tj ET\n");
     }
 
     /// <summary>
@@ -474,52 +483,107 @@ public sealed class PdfPageCanvas
             return;
         }
 
-        List<PdfTextRun> runs = FontRegistry.SegmentText(text, fontChain);
-        if (runs.Count == 0)
+        if (fontChain.Count == 1)
+        {
+            DrawText(text, x, baselineY, fontSize, fontChain[0], color);
+            return;
+        }
+
+        string normalized = PdfFont.NormalizeSingleLineText(text);
+        if (normalized.Length == 0)
         {
             return;
         }
 
-        if (runs.Count == 1)
+        // Fast-path check: if every rune resolves to a single font in the chain, emit the compact single-font operator
+        // with zero intermediate list or string allocations.
+        PdfFont primary = fontChain[0];
+        PdfFont? singleFont = null;
+        bool multiFont = false;
+        foreach (Rune rune in normalized.EnumerateRunes())
         {
-            DrawText(runs[0].Text, x, baselineY, fontSize, runs[0].Font, color);
+            PdfFont chosen = primary;
+            for (int i = 0; i < fontChain.Count; i++)
+            {
+                if (fontChain[i].HasGlyph(rune.Value))
+                {
+                    chosen = fontChain[i];
+                    break;
+                }
+            }
+
+            if (singleFont is null)
+            {
+                singleFont = chosen;
+            }
+            else if (!ReferenceEquals(singleFont, chosen))
+            {
+                multiFont = true;
+                break;
+            }
+        }
+
+        if (!multiFont && singleFont is not null)
+        {
+            DrawText(normalized, x, baselineY, fontSize, singleFont, color);
             return;
         }
 
         EnsureFillColor(color ?? PdfColor.Black);
-        string sizeText = PdfFormatting.FormatNumber(fontSize);
+        _content.Append("BT ");
+        PdfFormatting.AppendNumber(_content, x);
+        _content.Append(' ');
+        PdfFormatting.AppendNumber(_content, ToPdfY(baselineY));
+        _content.Append(" Td");
 
-        _content.AppendFormat(
-            CultureInfo.InvariantCulture,
-            "BT {0} {1} Td",
-            PdfFormatting.FormatNumber(x),
-            PdfFormatting.FormatNumber(ToPdfY(baselineY)));
+        PdfFont? activeFont = null;
+        Dictionary<ushort, int>? activeUsedGlyphs = null;
 
-        foreach (PdfTextRun run in runs)
+        foreach (Rune rune in normalized.EnumerateRunes())
         {
-            (string resourceName, Dictionary<ushort, int> usedGlyphs) = RegisterTrueTypeFont(run.Font);
-            var hexGlyphs = new StringBuilder(run.Text.Length * 4);
-
-            foreach (Rune rune in run.Text.EnumerateRunes())
+            PdfFont chosen = primary;
+            ushort gid = 0;
+            for (int i = 0; i < fontChain.Count; i++)
             {
-                ushort gid = run.Font.GetGlyphId(rune.Value);
-                if (gid != 0)
+                ushort candidateGid = fontChain[i].GetGlyphId(rune.Value);
+                if (candidateGid != 0)
                 {
-                    if (!usedGlyphs.TryGetValue(gid, out int existingCp) || (existingCp == 0x00A0 && rune.Value == 0x0020))
-                    {
-                        usedGlyphs[gid] = rune.Value;
-                    }
+                    chosen = fontChain[i];
+                    gid = candidateGid;
+                    break;
                 }
-
-                hexGlyphs.Append(gid.ToString("X4", CultureInfo.InvariantCulture));
             }
 
-            _content.AppendFormat(
-                CultureInfo.InvariantCulture,
-                " /{0} {1} Tf <{2}> Tj",
-                resourceName,
-                sizeText,
-                hexGlyphs);
+            if (!ReferenceEquals(activeFont, chosen))
+            {
+                if (activeFont is not null)
+                {
+                    _content.Append("> Tj");
+                }
+
+                activeFont = chosen;
+                (string resName, activeUsedGlyphs) = RegisterTrueTypeFont(chosen);
+                _content.Append(" /");
+                _content.Append(resName);
+                _content.Append(' ');
+                PdfFormatting.AppendNumber(_content, fontSize);
+                _content.Append(" Tf <");
+            }
+
+            if (gid != 0 && activeUsedGlyphs is not null)
+            {
+                if (!activeUsedGlyphs.TryGetValue(gid, out int existingCp) || (existingCp == 0x00A0 && rune.Value == 0x0020))
+                {
+                    activeUsedGlyphs[gid] = rune.Value;
+                }
+            }
+
+            PdfFormatting.AppendHex4(_content, gid);
+        }
+
+        if (activeFont is not null)
+        {
+            _content.Append("> Tj");
         }
 
         _content.Append(" ET\n");
@@ -652,7 +716,17 @@ public sealed class PdfPageCanvas
         return fonts.MeasureTextWidth(text, fontSize, fontFamily, bold, italic);
     }
 
-    internal byte[] GetContentBytes() => Encoding.ASCII.GetBytes(_content.ToString());
+    internal byte[] GetContentBytes()
+    {
+        byte[] bytes = new byte[_content.Length];
+        int offset = 0;
+        foreach (ReadOnlyMemory<char> chunk in _content.GetChunks())
+        {
+            offset += Encoding.ASCII.GetBytes(chunk.Span, bytes.AsSpan(offset));
+        }
+
+        return bytes;
+    }
 
     internal string GetContentText() => _content.ToString();
 
@@ -692,7 +766,7 @@ public sealed class PdfPageCanvas
             return;
         }
 
-        _content.Append(PdfFormatting.FormatRgb(color));
+        PdfFormatting.AppendRgb(_content, color);
         _content.Append(" rg\n");
         _state = _state with { FillColor = color };
     }
@@ -701,14 +775,14 @@ public sealed class PdfPageCanvas
     {
         if (_state.StrokeColor != color)
         {
-            _content.Append(PdfFormatting.FormatRgb(color));
+            PdfFormatting.AppendRgb(_content, color);
             _content.Append(" RG\n");
             _state = _state with { StrokeColor = color };
         }
 
         if (_state.LineWidth is null || Math.Abs(_state.LineWidth.Value - lineWidth) > 0.0001)
         {
-            _content.Append(PdfFormatting.FormatNumber(lineWidth));
+            PdfFormatting.AppendNumber(_content, lineWidth);
             _content.Append(" w\n");
             _state = _state with { LineWidth = lineWidth };
         }

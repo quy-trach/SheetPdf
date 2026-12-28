@@ -361,11 +361,35 @@ public sealed class FontRegistry
             return 0;
         }
 
-        List<PdfTextRun> runs = SegmentText(text, fontChain);
-        double total = 0;
-        foreach (PdfTextRun run in runs)
+        if (fontChain.Count == 1)
         {
-            total += run.Font.MeasureTextWidth(run.Text, fontSize);
+            return fontChain[0].MeasureTextWidth(text, fontSize);
+        }
+
+        string normalized = PdfFont.NormalizeSingleLineText(text);
+        if (normalized.Length == 0)
+        {
+            return 0;
+        }
+
+        PdfFont primary = fontChain[0];
+        double total = 0;
+        foreach (Rune rune in normalized.EnumerateRunes())
+        {
+            PdfFont chosen = primary;
+            ushort gid = 0;
+            for (int i = 0; i < fontChain.Count; i++)
+            {
+                ushort candidateGid = fontChain[i].GetGlyphId(rune.Value);
+                if (candidateGid != 0)
+                {
+                    chosen = fontChain[i];
+                    gid = candidateGid;
+                    break;
+                }
+            }
+
+            total += chosen.Data.AdvanceWidths[gid] * fontSize / chosen.Data.UnitsPerEm;
         }
 
         return total;

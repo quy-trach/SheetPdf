@@ -15,7 +15,7 @@ public static class PdfTextWrapper
     public static IReadOnlyList<string> Wrap(string text, double maxWidth, double fontSize, PdfFont font)
     {
         ArgumentNullException.ThrowIfNull(font);
-        return Wrap(text, maxWidth, s => font.MeasureTextWidth(s, fontSize));
+        return WrapCore(text, maxWidth, s => font.MeasureTextWidth(s, fontSize), isAdditive: true);
     }
 
     /// <summary>
@@ -24,20 +24,27 @@ public static class PdfTextWrapper
     public static IReadOnlyList<string> Wrap(string text, double maxWidth, double fontSize, IReadOnlyList<PdfFont> fontChain)
     {
         ArgumentNullException.ThrowIfNull(fontChain);
-        return Wrap(text, maxWidth, s => FontRegistry.MeasureTextWidth(s, fontSize, fontChain));
+        return WrapCore(text, maxWidth, s => FontRegistry.MeasureTextWidth(s, fontSize, fontChain), isAdditive: true);
     }
 
     /// <summary>
     /// Wraps <paramref name="text"/> to fit within <paramref name="maxWidth"/> PDF points using a Standard 14 Type 1 font.
     /// </summary>
     public static IReadOnlyList<string> Wrap(string text, double maxWidth, double fontSize, PdfStandardFont font)
-        => Wrap(text, maxWidth, s => PdfPageCanvas.MeasureTextWidth(s, fontSize, font));
+        => WrapCore(text, maxWidth, s => PdfPageCanvas.MeasureTextWidth(s, fontSize, font), isAdditive: true);
 
     /// <summary>
     /// Wraps <paramref name="text"/> to fit within <paramref name="maxWidth"/> PDF points using the supplied width measurement callback.
     /// Always returns at least one line (empty string for empty input) and guarantees forward progress even on narrow widths.
     /// </summary>
     public static IReadOnlyList<string> Wrap(string text, double maxWidth, Func<string, double> measureWidth)
+        => WrapCore(text, maxWidth, measureWidth, isAdditive: false);
+
+    private static List<string> WrapCore(
+        string text,
+        double maxWidth,
+        Func<string, double> measureWidth,
+        bool isAdditive)
     {
         ArgumentNullException.ThrowIfNull(text);
         ArgumentNullException.ThrowIfNull(measureWidth);
@@ -56,12 +63,21 @@ public static class PdfTextWrapper
             ? text
             : text.Normalize(NormalizationForm.FormC);
 
+        // Fast path: single-line text without explicit line breaks that fits as-is avoids Split/List allocations.
+        bool hasNewline = nfc.Contains('\n', StringComparison.Ordinal) || nfc.Contains('\r', StringComparison.Ordinal);
+        const double epsilon = 0.01;
+        if (!hasNewline && measureWidth(nfc) <= maxWidth + epsilon)
+        {
+            return [nfc];
+        }
+
         // Normalize CRLF and standalone CR into LF so explicit hard line breaks are preserved cleanly.
-        string normalizedNewlines = nfc.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
-        string[] paragraphs = normalizedNewlines.Split('\n');
+        string normalizedNewlines = hasNewline
+            ? nfc.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n')
+            : nfc;
+        string[] paragraphs = hasNewline ? normalizedNewlines.Split('\n') : [normalizedNewlines];
 
         var result = new List<string>(paragraphs.Length);
-        const double epsilon = 0.01;
 
         foreach (string paragraph in paragraphs)
         {
@@ -79,6 +95,7 @@ public static class PdfTextWrapper
 
             List<string> tokens = TokenizeParagraph(paragraph);
             var currentLine = new StringBuilder();
+            double currentWidth = 0.0;
 
             foreach (string token in tokens)
             {
@@ -90,10 +107,15 @@ public static class PdfTextWrapper
                     continue;
                 }
 
-                string candidate = currentLine.Length == 0 ? token : currentLine.ToString() + token;
-                if (measureWidth(candidate) <= maxWidth + epsilon)
+                double tokenWidth = isAdditive ? measureWidth(token) : 0.0;
+                bool fits = isAdditive
+                    ? currentWidth + tokenWidth <= maxWidth + epsilon
+                    : measureWidth(currentLine.Length == 0 ? token : currentLine.ToString() + token) <= maxWidth + epsilon;
+
+                if (fits)
                 {
                     currentLine.Append(token);
+                    currentWidth += tokenWidth;
                     continue;
                 }
 
@@ -102,6 +124,7 @@ public static class PdfTextWrapper
                 {
                     result.Add(currentLine.ToString().TrimEnd(' '));
                     currentLine.Clear();
+                    currentWidth = 0.0;
 
                     if (isSpace)
                     {
@@ -109,15 +132,19 @@ public static class PdfTextWrapper
                     }
 
                     // Retry token on the fresh line.
-                    if (measureWidth(token) <= maxWidth + epsilon)
+                    bool fitsFresh = isAdditive
+                        ? tokenWidth <= maxWidth + epsilon
+                        : measureWidth(token) <= maxWidth + epsilon;
+                    if (fitsFresh)
                     {
                         currentLine.Append(token);
+                        currentWidth = tokenWidth;
                         continue;
                     }
                 }
 
                 // Token itself is wider than maxWidth: break cleanly by Unicode Rune (never splitting surrogate pairs).
-                AppendHardBrokenToken(token, maxWidth, epsilon, measureWidth, currentLine, result);
+                currentWidth = AppendHardBrokenToken(token, maxWidth, epsilon, measureWidth, isAdditive, currentLine, currentWidth, result);
             }
 
             if (currentLine.Length > 0)
@@ -129,30 +156,40 @@ public static class PdfTextWrapper
         return result.Count > 0 ? result : [string.Empty];
     }
 
-    private static void AppendHardBrokenToken(
+    private static double AppendHardBrokenToken(
         string token,
         double maxWidth,
         double epsilon,
         Func<string, double> measureWidth,
+        bool isAdditive,
         StringBuilder currentLine,
+        double currentWidth,
         List<string> lines)
     {
         foreach (Rune rune in token.EnumerateRunes())
         {
             string runeText = rune.ToString();
-            string candidate = currentLine.Length == 0 ? runeText : currentLine.ToString() + runeText;
+            double runeWidth = isAdditive ? measureWidth(runeText) : 0.0;
+            bool fits = currentLine.Length == 0 ||
+                (isAdditive
+                    ? currentWidth + runeWidth <= maxWidth + epsilon
+                    : measureWidth(currentLine.ToString() + runeText) <= maxWidth + epsilon);
 
-            if (currentLine.Length == 0 || measureWidth(candidate) <= maxWidth + epsilon)
+            if (fits)
             {
                 currentLine.Append(runeText);
+                currentWidth += runeWidth;
             }
             else
             {
                 lines.Add(currentLine.ToString().TrimEnd(' '));
                 currentLine.Clear();
                 currentLine.Append(runeText);
+                currentWidth = runeWidth;
             }
         }
+
+        return currentWidth;
     }
 
     /// <summary>
