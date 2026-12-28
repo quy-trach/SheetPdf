@@ -23,9 +23,17 @@ public sealed class PdfExportOptions
 
     /// <summary>
     /// Gets or sets an optional worksheet name to export.
-    /// When <see langword="null"/>, all visible worksheets in the workbook are exported in order.
+    /// When <see langword="null"/>, <see cref="SheetIndex"/> is consulted; if both are <see langword="null"/>,
+    /// all visible worksheets in the workbook are exported in order.
     /// </summary>
     public string? SheetName { get; set; }
+
+    /// <summary>
+    /// Gets or sets an optional 0-based worksheet index to export when <see cref="SheetName"/> is <see langword="null"/>.
+    /// Useful when exporting only the primary worksheet (e.g., <c>0</c>) across templates with varying sheet names
+    /// or secondary reference/lookup tabs.
+    /// </summary>
+    public int? SheetIndex { get; set; }
 
     /// <summary>
     /// Gets or sets an optional paper size override.
@@ -71,6 +79,13 @@ public sealed class PdfExportOptions
     /// so wrapped lines are never clipped. Defaults to <see langword="true"/>.
     /// </summary>
     public bool AutoExpandWrappedRowHeights { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets whether non-merged cells whose text exceeds the cell width and cannot overflow into an empty
+    /// adjacent cell are automatically wrapped even when the worksheet template did not enable <c>wrapText</c>.
+    /// Defaults to <see langword="false"/> to preserve strict Excel clipping behavior unless opted in.
+    /// </summary>
+    public bool WrapOverflowingCells { get; set; }
 
     /// <summary>
     /// Gets or sets the culture used when formatting Excel numeric and date <c>numFmt</c> values.

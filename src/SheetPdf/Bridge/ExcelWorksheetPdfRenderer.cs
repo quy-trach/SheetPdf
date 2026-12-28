@@ -97,6 +97,21 @@ internal sealed class ExcelWorksheetPdfRenderer
             throw new ArgumentException($"Worksheet '{options.SheetName}' was not found.", nameof(options));
         }
 
+        if (options.SheetIndex.HasValue)
+        {
+            int idx = options.SheetIndex.Value;
+            if (idx < 0 || idx >= workbook.Worksheets.Count)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(options),
+                    idx,
+                    $"Worksheet index {idx} is out of range (workbook contains {workbook.Worksheets.Count} worksheet(s)).");
+            }
+
+            result.Add((workbook.Worksheets[idx], idx));
+            return result;
+        }
+
         for (int i = 0; i < workbook.Worksheets.Count; i++)
         {
             if (!workbook.Worksheets[i].IsHidden)
@@ -262,6 +277,16 @@ internal sealed class ExcelWorksheetPdfRenderer
                 double innerWidth = Math.Max(4.0, spanWidth - (2.0 * CellPaddingHorizontalPt) - indentPt);
 
                 bool shouldWrap = style.Alignment.WrapText || display.Text.Contains('\n', StringComparison.Ordinal);
+                if (!shouldWrap &&
+                    options.WrapOverflowingCells &&
+                    !hasMerge &&
+                    !style.Alignment.ShrinkToFit &&
+                    HasBlockingAdjacentCell(model, visibleCols, r, c, hAlign) &&
+                    MeasureText(display.Text, fontSize, style.Font, fonts) > innerWidth)
+                {
+                    shouldWrap = true;
+                }
+
                 IReadOnlyList<string> lines;
 
                 if (shouldWrap)
@@ -937,6 +962,50 @@ internal sealed class ExcelWorksheetPdfRenderer
         }
 
         return true;
+    }
+
+    private static bool HasBlockingAdjacentCell(
+        ExcelWorksheetModel model,
+        List<int> visibleCols,
+        int row,
+        int col,
+        PdfTextAlignment alignment)
+    {
+        int colIdx = visibleCols.IndexOf(col);
+        if (colIdx < 0)
+        {
+            return false;
+        }
+
+        bool rightBlocked = colIdx + 1 >= visibleCols.Count || IsModelCellPopulated(model, row, visibleCols[colIdx + 1]);
+        bool leftBlocked = colIdx - 1 < 0 || IsModelCellPopulated(model, row, visibleCols[colIdx - 1]);
+
+        return alignment switch
+        {
+            PdfTextAlignment.Left => rightBlocked,
+            PdfTextAlignment.Right => leftBlocked,
+            PdfTextAlignment.Center => leftBlocked || rightBlocked,
+            _ => rightBlocked
+        };
+    }
+
+    private static bool IsModelCellPopulated(ExcelWorksheetModel model, int row, int col)
+    {
+        CellAddress addr = new(row, col);
+        if (model.Cells.TryGetValue(addr, out ParsedCell? cell) &&
+            (cell.Kind != OpenXmlCellKind.Empty || !string.IsNullOrWhiteSpace(cell.Formula)))
+        {
+            return true;
+        }
+
+        if (model.TryGetMergeAnchor(addr, out CellAddress anchor) &&
+            model.Cells.TryGetValue(anchor, out ParsedCell? anchorCell) &&
+            (anchorCell.Kind != OpenXmlCellKind.Empty || !string.IsNullOrWhiteSpace(anchorCell.Formula)))
+        {
+            return true;
+        }
+
+        return false;
     }
 
     private static void DrawImages(
