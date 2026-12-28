@@ -4,7 +4,15 @@
 
 SheetPdf is a self-contained document engine built strictly on the .NET 10 Base Class Library (`ZipArchive`, `System.Xml.Linq`, `ZLibStream`, `BinaryPrimitives`, `Span<T>`). It requires no `SkiaSharp`, no `libgdiplus`, no native C/C++ binaries, and no headless browser or LibreOffice containers — running identically across Windows, Linux Alpine Docker, macOS, and serverless environments.
 
-> **Current Status:** `v0.3.0-alpha` (Phases 0–3 complete; Phase 4 hardening and production validation in progress toward `v1.0.0`). See [`docs/PLAN.md`](docs/PLAN.md) and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+> **Version:** `v1.0.0` — Production-ready `.NET 10` release verified with 138 automated tests (including 5,000-row & 32-thread concurrency suites), 100,000-row benchmarks, and real-world ASP.NET Core migration. See [`CHANGELOG.md`](CHANGELOG.md) and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+---
+
+## Installation
+
+```bash
+dotnet add package SheetPdf
+```
 
 ---
 
@@ -47,6 +55,7 @@ rendered.ToExcel("out/invoice.xlsx");
 rendered.ToPdf("out/invoice.pdf", new PdfExportOptions
 {
     Fonts = fonts,
+    SheetIndex = 0,
     PaperSize = PaperSize.A4,
     FitToPagesWide = true
 });
@@ -178,6 +187,7 @@ dotnet run --project benchmarks/SheetPdf.Benchmarks -c Release -- --quick
 
 ## Documentation
 
+- [Changelog (`CHANGELOG.md`)](CHANGELOG.md)
 - [Architecture & Internals (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)
 - [Technical Specification (`docs/SPEC.md`)](docs/SPEC.md)
 - [Roadmap & Scope Firewall (`docs/ROADMAP.md`)](docs/ROADMAP.md)

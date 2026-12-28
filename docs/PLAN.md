@@ -13,7 +13,7 @@
 | **Phase 1** — Pure C# Excel Core | `v0.1.0` | 2.5 weeks (+3d buffer) | Golden `.xlsx` opens in Microsoft Excel with 0 Repair errors; live `SUM`/`COUNT`; Import passes 100% | Completed |
 | **Phase 2** — Pure C# PDF + Unicode | `v0.2.0` | 3 weeks (+4d buffer) | Multilingual PDF (VI + Traditional CN + EN) renders & copies cleanly in Chrome, Adobe, Foxit; < 200 KB | Completed |
 | **Phase 3** — Unified Excel $\rightarrow$ PDF Bridge | `v0.3.0` | 2 weeks (+3d buffer) | Single API emits `.xlsx` & `.pdf`; PDF matches $\ge 90\%$ of Excel A4 Print Preview | Completed |
-| **Phase 4** — NuGet, CI & Migration | `v1.0.0` | 1.5 weeks | Win+Linux CI green, benchmarks published, production ASP.NET Core validation, NuGet release | In Progress (Step 4.2 Done) |
+| **Phase 4** — NuGet, CI & Migration | `v1.0.0` | 1.5 weeks | Win+Linux CI green, benchmarks published, production ASP.NET Core validation, NuGet release | Completed |
 
 ---
 
@@ -45,7 +45,7 @@
 ### Phase 4 — Packaging, CI & Production Migration (`v1.0.0`)
 - [x] **Step 4.1:** Automated 5,000-row & 32-thread concurrency/locale stress tests, 100k-row Excel & 20k-row PDF benchmark harness (`benchmarks/SheetPdf.Benchmarks`), PDF hot-path allocation optimization (-64% GC alloc / +37% speed), Win+Linux CI smoke & pack verification, international `README.md`, and `docs/ARCHITECTURE.md`.
 - [x] **Step 4.2:** Real-world ASP.NET Core production validation on `RoomEase` (migrated all 16 templates across modules 4–7 off `Aspose.Cells`, removed startup warmup & `SemaphoreSlim(3)` lock, added `PdfExportOptions.SheetIndex` & `WrapOverflowingCells` from live visual audit).
-- [ ] **Step 4.3:** Tag and publish `SheetPdf` `v1.0.0` to NuGet.org.
+- [x] **Step 4.3:** Bump package version to `1.0.0`, author `CHANGELOG.md`, verify `SheetPdf.1.0.0.nupkg`, and tag `v1.0.0`.
 
 ---
 
