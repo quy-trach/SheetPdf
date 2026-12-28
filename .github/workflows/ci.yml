@@ -32,5 +32,8 @@ jobs:
       - name: Run xUnit tests
         run: dotnet test SheetPdf.sln --configuration Release --no-build --verbosity normal
 
+      - name: Run benchmark smoke suite (10k Excel / 5k PDF)
+        run: dotnet run --project benchmarks/SheetPdf.Benchmarks/SheetPdf.Benchmarks.csproj --configuration Release --no-build -- --quick
+
       - name: Verify NuGet package
         run: dotnet pack src/SheetPdf/SheetPdf.csproj --configuration Release --no-build --output ./artifacts/nuget

@@ -216,6 +216,135 @@ public sealed class UnifiedExcelToPdfTests
     }
 
     [Fact]
+    public void PdfExportOptions_SheetIndex_SelectsSingleSheetAndValidatesBounds()
+    {
+        using MemoryStream ms = CreateFormulaTestWorkbook();
+        byte[] xlsxBytes = ms.ToArray();
+
+        // Default exports both visible worksheets (Main + Tax Rates -> 2 pages)
+        PdfDocument allSheets = ExcelToPdfConverter.ConvertToDocument(xlsxBytes, new PdfExportOptions
+        {
+            Fonts = new FontRegistry()
+        });
+        Assert.Equal(2, allSheets.Pages.Count);
+
+        // SheetIndex = 0 exports only the first worksheet (Main -> 1 page)
+        PdfDocument firstOnly = ExcelToPdfConverter.ConvertToDocument(xlsxBytes, new PdfExportOptions
+        {
+            Fonts = new FontRegistry(),
+            SheetIndex = 0
+        });
+        Assert.Single(firstOnly.Pages);
+
+        // SheetIndex = 1 exports only the second worksheet (Tax Rates -> 1 page containing "VAT")
+        PdfDocument secondOnly = ExcelToPdfConverter.ConvertToDocument(xlsxBytes, new PdfExportOptions
+        {
+            Fonts = new FontRegistry(),
+            SheetIndex = 1
+        });
+        secondOnly.CompressStreams = false;
+        Assert.Single(secondOnly.Pages);
+        Assert.Contains("(VAT)", Encoding.Latin1.GetString(secondOnly.ToBytes()), StringComparison.Ordinal);
+
+        // Out-of-range SheetIndex throws ArgumentOutOfRangeException
+        Assert.Throws<ArgumentOutOfRangeException>(() => ExcelToPdfConverter.ConvertToDocument(xlsxBytes, new PdfExportOptions
+        {
+            Fonts = new FontRegistry(),
+            SheetIndex = 5
+        }));
+    }
+
+    [Fact]
+    public void PdfExportOptions_WrapOverflowingCells_WrapsBlockedCellsWithoutBreakingUnblockedHeaders()
+    {
+        // Column A is narrow (width 10); A1 has long text with occupied neighbor B1 ("Next"),
+        // while A2 has long text with empty neighbor B2 (header-style overflow).
+        using MemoryStream ms = new();
+        using (ZipArchive zip = new(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            WriteZipEntry(zip, "[Content_Types].xml", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                  <Default Extension="xml" ContentType="application/xml"/>
+                  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+                  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+                </Types>
+                """);
+            WriteZipEntry(zip, "_rels/.rels", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+                </Relationships>
+                """);
+            WriteZipEntry(zip, "xl/_rels/workbook.xml.rels", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+                  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+                </Relationships>
+                """);
+            WriteZipEntry(zip, "xl/workbook.xml", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+                          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                  <sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>
+                </workbook>
+                """);
+            WriteZipEntry(zip, "xl/styles.xml", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <fonts count="1"><font><sz val="11"/><name val="Arial"/></font></fonts>
+                  <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+                  <borders count="1"><border><left/><right/><top/><bottom/></border></borders>
+                  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+                  <cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>
+                </styleSheet>
+                """);
+            WriteZipEntry(zip, "xl/worksheets/sheet1.xml", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <cols><col min="1" max="1" width="10" customWidth="1"/><col min="2" max="2" width="14" customWidth="1"/></cols>
+                  <sheetData>
+                    <row r="1">
+                      <c r="A1" t="inlineStr"><is><t>Overdue Payment Status</t></is></c>
+                      <c r="B1" t="inlineStr"><is><t>Next</t></is></c>
+                    </row>
+                    <row r="2">
+                      <c r="A2" t="inlineStr"><is><t>Free Overflow Header</t></is></c>
+                    </row>
+                  </sheetData>
+                </worksheet>
+                """);
+        }
+
+        byte[] xlsxBytes = ms.ToArray();
+
+        // With WrapOverflowingCells = false (default), A1 stays a single text operator "(Overdue Payment Status)"
+        PdfDocument strictDoc = ExcelToPdfConverter.ConvertToDocument(xlsxBytes, new PdfExportOptions
+        {
+            Fonts = new FontRegistry(),
+            WrapOverflowingCells = false
+        });
+        strictDoc.CompressStreams = false;
+        string strictRaw = Encoding.Latin1.GetString(strictDoc.ToBytes());
+        Assert.Contains("(Overdue Payment Status)", strictRaw, StringComparison.Ordinal);
+
+        // With WrapOverflowingCells = true, blocked A1 wraps into multiple lines while unblocked A2 stays single-line
+        PdfDocument wrappedDoc = ExcelToPdfConverter.ConvertToDocument(xlsxBytes, new PdfExportOptions
+        {
+            Fonts = new FontRegistry(),
+            WrapOverflowingCells = true
+        });
+        wrappedDoc.CompressStreams = false;
+        string wrappedRaw = Encoding.Latin1.GetString(wrappedDoc.ToBytes());
+        Assert.DoesNotContain("(Overdue Payment Status)", wrappedRaw, StringComparison.Ordinal);
+        Assert.Contains("(Overdue)", wrappedRaw, StringComparison.Ordinal);
+        Assert.Contains("(Free Overflow Header)", wrappedRaw, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AuditEdgeCases_AbsIntOnCellRefs_Subtotal_MillionRowRangeFastEval_AndTrailingBlankStyledRowsTrim()
     {
         // Tests 4 real-world edge cases:

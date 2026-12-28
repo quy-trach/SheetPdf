@@ -8,6 +8,22 @@ namespace SheetPdf.Pdf;
 /// </summary>
 internal static class PdfFormatting
 {
+    private const string HexDigits = "0123456789ABCDEF";
+    private static readonly string[] ColorComponents = BuildColorComponentTable();
+
+    private static string[] BuildColorComponentTable()
+    {
+        string[] table = new string[256];
+        table[0] = "0";
+        table[255] = "1";
+        for (int i = 1; i < 255; i++)
+        {
+            table[i] = (i / 255.0).ToString("0.####", CultureInfo.InvariantCulture);
+        }
+
+        return table;
+    }
+
     /// <summary>
     /// Formats a real number using invariant decimal notation suitable for PDF content streams and dictionaries.
     /// Eliminates trailing zeroes and negative zero.
@@ -29,22 +45,54 @@ internal static class PdfFormatting
     }
 
     /// <summary>
+    /// Appends a PDF-formatted real number directly to <paramref name="sb"/> without intermediate string allocations.
+    /// </summary>
+    public static void AppendNumber(StringBuilder sb, double value)
+    {
+        if (!double.IsFinite(value))
+        {
+            throw new ArgumentOutOfRangeException(nameof(value), value, "PDF numeric values must be finite.");
+        }
+
+        if (Math.Abs(value) < 0.00005)
+        {
+            sb.Append('0');
+            return;
+        }
+
+        Span<char> buffer = stackalloc char[32];
+        if (value.TryFormat(buffer, out int written, "0.####", CultureInfo.InvariantCulture))
+        {
+            if (written == 2 && buffer[0] == '-' && buffer[1] == '0')
+            {
+                sb.Append('0');
+            }
+            else
+            {
+                sb.Append(buffer[..written]);
+            }
+
+            return;
+        }
+
+        sb.Append(FormatNumber(value));
+    }
+
+    /// <summary>
+    /// Appends a 16-bit glyph ID as 4 uppercase hexadecimal characters directly to <paramref name="sb"/>.
+    /// </summary>
+    public static void AppendHex4(StringBuilder sb, ushort value)
+    {
+        sb.Append(HexDigits[(value >> 12) & 0xF]);
+        sb.Append(HexDigits[(value >> 8) & 0xF]);
+        sb.Append(HexDigits[(value >> 4) & 0xF]);
+        sb.Append(HexDigits[value & 0xF]);
+    }
+
+    /// <summary>
     /// Formats an 8-bit color channel (0..255) as a normalized PDF real number in [0, 1].
     /// </summary>
-    public static string FormatColorComponent(byte channel)
-    {
-        if (channel == 0)
-        {
-            return "0";
-        }
-
-        if (channel == 255)
-        {
-            return "1";
-        }
-
-        return (channel / 255.0).ToString("0.####", CultureInfo.InvariantCulture);
-    }
+    public static string FormatColorComponent(byte channel) => ColorComponents[channel];
 
     /// <summary>
     /// Formats an RGB color as three space-separated PDF real components (<c>r g b</c>).
@@ -52,7 +100,19 @@ internal static class PdfFormatting
     public static string FormatRgb(PdfColor color)
         => string.Create(
             CultureInfo.InvariantCulture,
-            $"{FormatColorComponent(color.R)} {FormatColorComponent(color.G)} {FormatColorComponent(color.B)}");
+            $"{ColorComponents[color.R]} {ColorComponents[color.G]} {ColorComponents[color.B]}");
+
+    /// <summary>
+    /// Appends an RGB color (<c>r g b</c>) directly to <paramref name="sb"/> without allocating a formatted string.
+    /// </summary>
+    public static void AppendRgb(StringBuilder sb, PdfColor color)
+    {
+        sb.Append(ColorComponents[color.R]);
+        sb.Append(' ');
+        sb.Append(ColorComponents[color.G]);
+        sb.Append(' ');
+        sb.Append(ColorComponents[color.B]);
+    }
 
     /// <summary>
     /// Encodes a string as an ISO 32000 literal string (<c>(...)</c>) using WinAnsi single-byte mapping
