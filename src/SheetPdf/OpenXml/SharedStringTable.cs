@@ -136,13 +136,50 @@ internal sealed class SharedStringItem
     internal static XElement CreateTextElement(string text, XNamespace? ns = null)
     {
         XNamespace targetNs = ns ?? OpenXmlNamespaces.Main;
-        XElement t = new(targetNs + "t", text);
-        if (NeedsPreserveSpace(text))
+        string safeText = SanitizeXmlText(text);
+        XElement t = new(targetNs + "t", safeText);
+        if (NeedsPreserveSpace(safeText))
         {
             t.SetAttributeValue(XNamespace.Xml + "space", "preserve");
         }
 
         return t;
+    }
+
+    internal static string SanitizeXmlText(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return string.Empty;
+        }
+
+        for (int i = 0; i < text.Length; i++)
+        {
+            char ch = text[i];
+            if ((ch < 0x20 && ch is not ('\t' or '\n' or '\r')) || ch is '\uFFFE' or '\uFFFF')
+            {
+                return RemoveInvalidXmlChars(text, i);
+            }
+        }
+
+        return text;
+    }
+
+    private static string RemoveInvalidXmlChars(string text, int firstInvalidIndex)
+    {
+        char[] buf = new char[text.Length];
+        text.AsSpan(0, firstInvalidIndex).CopyTo(buf);
+        int pos = firstInvalidIndex;
+        for (int i = firstInvalidIndex + 1; i < text.Length; i++)
+        {
+            char ch = text[i];
+            if ((ch >= 0x20 || ch is '\t' or '\n' or '\r') && ch is not ('\uFFFE' or '\uFFFF'))
+            {
+                buf[pos++] = ch;
+            }
+        }
+
+        return new string(buf, 0, pos);
     }
 
     internal static bool NeedsPreserveSpace(string text)
@@ -177,6 +214,7 @@ internal sealed class SharedStringTable
     public const string DefaultPartPath = "xl/sharedStrings.xml";
     private const string SharedStringsContentType =
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml";
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
     private readonly List<SharedStringItem> _items = [];
     private readonly Dictionary<string, int> _plainIndexLookup = new(StringComparer.Ordinal);
@@ -292,7 +330,7 @@ internal sealed class SharedStringTable
         using MemoryStream ms = new(Math.Max(1024, _items.Count * 32));
         XmlWriterSettings settings = new()
         {
-            Encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+            Encoding = Utf8NoBom,
             Indent = false,
             OmitXmlDeclaration = false,
             CloseOutput = false
@@ -351,15 +389,16 @@ internal sealed class SharedStringTable
 
     private static void WriteTextElement(XmlWriter writer, string nsUri, string text)
     {
+        string safeText = SharedStringItem.SanitizeXmlText(text);
         writer.WriteStartElement("t", nsUri);
-        if (SharedStringItem.NeedsPreserveSpace(text))
+        if (SharedStringItem.NeedsPreserveSpace(safeText))
         {
             writer.WriteAttributeString("xml", "space", null, "preserve");
         }
 
-        if (text.Length > 0)
+        if (safeText.Length > 0)
         {
-            writer.WriteString(text);
+            writer.WriteString(safeText);
         }
 
         writer.WriteEndElement();

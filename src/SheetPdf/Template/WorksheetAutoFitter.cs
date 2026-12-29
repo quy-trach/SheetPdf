@@ -7,7 +7,7 @@ namespace SheetPdf.Template;
 /// <summary>
 /// Computes accurate Excel column widths (<c>AutoFitColumns</c>) and row heights (<c>AutoFitRows</c>)
 /// across both template XML cells and <see cref="WorksheetPatchBuffer"/> cells while respecting
-/// merged cells, number formats, CJK wide glyphs, bold scaling, and multi-line/wrapped text.
+/// inherited template styles, merged cells, number formats, CJK wide glyphs, bold scaling, and multi-line/wrapped text.
 /// </summary>
 internal static class WorksheetAutoFitter
 {
@@ -58,91 +58,143 @@ internal static class WorksheetAutoFitter
             }
         }
 
-        // 1. Scan template XML rows, deferring to patched cells when overridden at the same (row, col)
-        XElement? sheetData = root.Element(ns + "sheetData");
-        if (sheetData is not null)
+        XName cName = ns + "c";
+        XName vName = ns + "v";
+        XName isName = ns + "is";
+        List<(int RowNum, XElement Element)> xmlRows = LoadSortedXmlRows(root.Element(ns + "sheetData"), ns);
+        int maxPatchRow = patchBuffer.HasAnyCellPatches ? patchBuffer.MaxActiveRow : 0;
+
+        int xmlIdx = 0;
+        int patchRowNum = 1;
+
+        while (xmlIdx < xmlRows.Count || patchRowNum <= maxPatchRow)
         {
-            XName rowName = ns + "row";
-            XName cName = ns + "c";
-            XName vName = ns + "v";
-            XName isName = ns + "is";
-            int fallbackRow = 1;
-
-            foreach (XElement rowEl in sheetData.Elements(rowName))
+            RowPatchBuffer? patchRow = null;
+            while (patchRowNum <= maxPatchRow)
             {
-                int rowNum = ParseRowNumber(rowEl, fallbackRow);
-                fallbackRow = rowNum + 1;
-                RowPatchBuffer? patchRow = patchBuffer.GetRowOrNull(rowNum);
-                bool checkMerges = horizontalMerges.Count > 0 && rowNum >= minMergeRow && rowNum <= maxMergeRow;
+                patchRow = patchBuffer.GetRowOrNull(patchRowNum);
+                if (patchRow is not null && patchRow.Count > 0)
+                {
+                    break;
+                }
 
+                patchRowNum++;
+            }
+
+            bool hasXml = xmlIdx < xmlRows.Count;
+            bool hasPatch = patchRowNum <= maxPatchRow && patchRow is not null;
+            if (!hasXml && !hasPatch)
+            {
+                break;
+            }
+
+            int xmlRowNum = hasXml ? xmlRows[xmlIdx].RowNum : int.MaxValue;
+            int activePatchNum = hasPatch ? patchRowNum : int.MaxValue;
+
+            if (xmlRowNum < activePatchNum)
+            {
+                bool checkMerges = horizontalMerges.Count > 0 && xmlRowNum >= minMergeRow && xmlRowNum <= maxMergeRow;
                 int fallbackCol = 1;
-                foreach (XElement cellEl in rowEl.Elements(cName))
+                foreach (XElement cellEl in xmlRows[xmlIdx].Element.Elements(cName))
                 {
                     int colNum = ParseCellColumn(cellEl, fallbackCol);
                     fallbackCol = colNum + 1;
-
-                    if (checkMerges && IsInRanges(horizontalMerges, rowNum, colNum))
+                    if (checkMerges && IsInRanges(horizontalMerges, xmlRowNum, colNum))
                     {
                         continue;
                     }
 
                     int baseStyleIdx = ParseStyleIndex(cellEl);
-                    if (patchRow is not null && patchRow.TryGetCell(colNum, out CellPatch patch))
-                    {
-                        if (patch.Kind != CellPatchKind.StyleOnly)
-                        {
-                            // Patched value will be measured in step 2 (with merged style resolved cleanly)
-                            continue;
-                        }
-
-                        int mergedStyleIdx = patch.Style is not null
-                            ? styleComposer.ResolveStyle(baseStyleIdx, patch.Style)
-                            : baseStyleIdx;
-                        double w = EstimateXmlCellWidth(cellEl, vName, isName, mergedStyleIdx, sharedStrings, styleComposer);
-                        RecordWidth(colNum, w);
-                        continue;
-                    }
-
-                    double xmlW = EstimateXmlCellWidth(cellEl, vName, isName, baseStyleIdx, sharedStrings, styleComposer);
-                    RecordWidth(colNum, xmlW);
+                    RecordWidth(colNum, EstimateXmlCellWidth(cellEl, vName, isName, baseStyleIdx, sharedStrings, styleComposer));
                 }
+
+                xmlIdx++;
             }
-        }
-
-        // 2. Scan all patched value cells directly from WorksheetPatchBuffer
-        if (patchBuffer.HasAnyCellPatches)
-        {
-            int maxRow = patchBuffer.MaxActiveRow;
-            for (int r = 1; r <= maxRow; r++)
+            else if (activePatchNum < xmlRowNum)
             {
-                RowPatchBuffer? rowBuf = patchBuffer.GetRowOrNull(r);
-                if (rowBuf is null || rowBuf.Count == 0)
+                bool checkMerges = horizontalMerges.Count > 0 && activePatchNum >= minMergeRow && activePatchNum <= maxMergeRow;
+                ReadOnlySpan<CellPatch> patches = patchRow!.Cells;
+                for (int i = 0; i < patches.Length; i++)
                 {
-                    continue;
-                }
-
-                bool checkMerges = horizontalMerges.Count > 0 && r >= minMergeRow && r <= maxMergeRow;
-                ReadOnlySpan<CellPatch> cells = rowBuf.Cells;
-                for (int i = 0; i < cells.Length; i++)
-                {
-                    ref readonly CellPatch patch = ref cells[i];
+                    ref readonly CellPatch patch = ref patches[i];
                     if (patch.Kind is CellPatchKind.StyleOnly or CellPatchKind.Blank)
                     {
                         continue;
                     }
 
-                    if (checkMerges && IsInRanges(horizontalMerges, r, patch.Column))
+                    if (checkMerges && IsInRanges(horizontalMerges, activePatchNum, patch.Column))
                     {
                         continue;
                     }
 
-                    int styleIdx = patch.ResolvedBase0Style >= 0
-                        ? patch.ResolvedBase0Style
-                        : (patch.Style is not null ? styleComposer.ResolveStyle(0, patch.Style) : 0);
-
-                    double width = EstimatePatchedCellWidth(in patch, styleIdx, sharedStrings, styleComposer);
-                    RecordWidth(patch.Column, width);
+                    int styleIdx = ResolvePatchedStyleIndex(baseStyleIdx: 0, in patch, styleComposer);
+                    RecordWidth(patch.Column, EstimatePatchedCellWidth(in patch, styleIdx, sharedStrings, styleComposer));
                 }
+
+                patchRowNum++;
+            }
+            else
+            {
+                bool checkMerges = horizontalMerges.Count > 0 && xmlRowNum >= minMergeRow && xmlRowNum <= maxMergeRow;
+                List<(int Col, XElement El)> xmlCells = LoadSortedXmlCells(xmlRows[xmlIdx].Element, cName);
+                ReadOnlySpan<CellPatch> patches = patchRow!.Cells;
+                int xIdx = 0;
+                int pIdx = 0;
+
+                while (xIdx < xmlCells.Count || pIdx < patches.Length)
+                {
+                    int xCol = xIdx < xmlCells.Count ? xmlCells[xIdx].Col : int.MaxValue;
+                    int pCol = pIdx < patches.Length ? patches[pIdx].Column : int.MaxValue;
+
+                    if (xCol < pCol)
+                    {
+                        if (!checkMerges || !IsInRanges(horizontalMerges, xmlRowNum, xCol))
+                        {
+                            XElement cellEl = xmlCells[xIdx].El;
+                            int baseStyleIdx = ParseStyleIndex(cellEl);
+                            RecordWidth(xCol, EstimateXmlCellWidth(cellEl, vName, isName, baseStyleIdx, sharedStrings, styleComposer));
+                        }
+
+                        xIdx++;
+                    }
+                    else if (pCol < xCol)
+                    {
+                        ref readonly CellPatch patch = ref patches[pIdx];
+                        if (patch.Kind is not (CellPatchKind.StyleOnly or CellPatchKind.Blank) &&
+                            (!checkMerges || !IsInRanges(horizontalMerges, xmlRowNum, pCol)))
+                        {
+                            int styleIdx = ResolvePatchedStyleIndex(baseStyleIdx: 0, in patch, styleComposer);
+                            RecordWidth(pCol, EstimatePatchedCellWidth(in patch, styleIdx, sharedStrings, styleComposer));
+                        }
+
+                        pIdx++;
+                    }
+                    else
+                    {
+                        if (!checkMerges || !IsInRanges(horizontalMerges, xmlRowNum, xCol))
+                        {
+                            XElement cellEl = xmlCells[xIdx].El;
+                            ref readonly CellPatch patch = ref patches[pIdx];
+                            int baseStyleIdx = ParseStyleIndex(cellEl);
+                            int mergedStyleIdx = ResolvePatchedStyleIndex(baseStyleIdx, in patch, styleComposer);
+
+                            if (patch.Kind == CellPatchKind.StyleOnly)
+                            {
+                                RecordWidth(xCol, EstimateXmlCellWidth(cellEl, vName, isName, mergedStyleIdx, sharedStrings, styleComposer));
+                            }
+                            else if (patch.Kind != CellPatchKind.Blank)
+                            {
+                                RecordWidth(xCol, EstimatePatchedCellWidth(in patch, mergedStyleIdx, sharedStrings, styleComposer));
+                            }
+                        }
+
+                        xIdx++;
+                        pIdx++;
+                    }
+                }
+
+                xmlIdx++;
+                patchRowNum++;
             }
         }
 
@@ -175,10 +227,7 @@ internal static class WorksheetAutoFitter
 
         XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(root);
         List<CellRange> verticalMerges = LoadMergeRanges(root, ns, horizontalOnly: false, out int minMergeRow, out int maxMergeRow);
-        Dictionary<int, double> effectiveColWidths = BuildEffectiveColumnWidths(root, ns, patchBuffer);
-
-        double GetColWidth(int col) =>
-            effectiveColWidths.TryGetValue(col, out double w) && w > 0 ? w : 8.43;
+        EffectiveColumnWidthLookup colWidths = BuildEffectiveColumnWidths(root, ns, patchBuffer);
 
         Dictionary<int, double> rowExistingHeights = [];
         Dictionary<int, double> rowNeededHeights = [];
@@ -196,102 +245,83 @@ internal static class WorksheetAutoFitter
             }
         }
 
-        // 1. Scan template XML rows
-        XElement? sheetData = root.Element(ns + "sheetData");
-        if (sheetData is not null)
+        XName cName = ns + "c";
+        XName vName = ns + "v";
+        XName isName = ns + "is";
+        List<(int RowNum, XElement Element)> xmlRows = LoadSortedXmlRows(root.Element(ns + "sheetData"), ns);
+        int maxPatchRow = patchBuffer.MaxActiveRow;
+
+        int xmlIdx = 0;
+        int patchRowNum = 1;
+
+        while (xmlIdx < xmlRows.Count || patchRowNum <= maxPatchRow)
         {
-            XName rowName = ns + "row";
-            XName cName = ns + "c";
-            XName vName = ns + "v";
-            XName isName = ns + "is";
-            int fallbackRow = 1;
-
-            foreach (XElement rowEl in sheetData.Elements(rowName))
+            RowPatchBuffer? patchRow = null;
+            while (patchRowNum <= maxPatchRow)
             {
-                int rowNum = ParseRowNumber(rowEl, fallbackRow);
-                fallbackRow = rowNum + 1;
-
-                string? htAttr = rowEl.Attribute("ht")?.Value;
-                if (!string.IsNullOrEmpty(htAttr) &&
-                    double.TryParse(htAttr, NumberStyles.Float, CultureInfo.InvariantCulture, out double existingHt) &&
-                    existingHt > 0)
+                patchRow = patchBuffer.GetRowOrNull(patchRowNum);
+                if (patchRow is not null && (patchRow.Count > 0 || patchRow.ExplicitHeight.HasValue))
                 {
-                    rowExistingHeights[rowNum] = existingHt;
+                    break;
                 }
 
-                RowPatchBuffer? patchRow = patchBuffer.GetRowOrNull(rowNum);
-                bool checkMerges = verticalMerges.Count > 0 && rowNum >= minMergeRow && rowNum <= maxMergeRow;
-                int fallbackCol = 1;
+                patchRowNum++;
+            }
 
+            bool hasXml = xmlIdx < xmlRows.Count;
+            bool hasPatch = patchRowNum <= maxPatchRow && patchRow is not null;
+            if (!hasXml && !hasPatch)
+            {
+                break;
+            }
+
+            int xmlRowNum = hasXml ? xmlRows[xmlIdx].RowNum : int.MaxValue;
+            int activePatchNum = hasPatch ? patchRowNum : int.MaxValue;
+
+            if (xmlRowNum < activePatchNum)
+            {
+                XElement rowEl = xmlRows[xmlIdx].Element;
+                RecordXmlRowHeightIfPresent(rowEl, xmlRowNum, rowExistingHeights);
+
+                bool checkMerges = verticalMerges.Count > 0 && xmlRowNum >= minMergeRow && xmlRowNum <= maxMergeRow;
+                int fallbackCol = 1;
                 foreach (XElement cellEl in rowEl.Elements(cName))
                 {
                     int colNum = ParseCellColumn(cellEl, fallbackCol);
                     fallbackCol = colNum + 1;
-
-                    if (checkMerges && IsInRanges(verticalMerges, rowNum, colNum))
+                    if (checkMerges && IsInRanges(verticalMerges, xmlRowNum, colNum))
                     {
                         continue;
                     }
 
-                    int baseStyleIdx = ParseStyleIndex(cellEl);
-                    if (patchRow is not null && patchRow.TryGetCell(colNum, out CellPatch patch))
+                    string? text = ReadXmlCellText(cellEl, vName, isName, sharedStrings);
+                    if (!string.IsNullOrEmpty(text))
                     {
-                        if (patch.Kind != CellPatchKind.StyleOnly)
-                        {
-                            continue;
-                        }
-
-                        int mergedStyleIdx = patch.Style is not null
-                            ? styleComposer.ResolveStyle(baseStyleIdx, patch.Style)
-                            : baseStyleIdx;
-                        string? text = ReadXmlCellText(cellEl, vName, isName, sharedStrings);
-                        if (!string.IsNullOrEmpty(text))
-                        {
-                            StyleMetrics m = styleComposer.GetStyleMetrics(mergedStyleIdx);
-                            RecordHeight(rowNum, EstimateTextRowHeight(text, m, GetColWidth(colNum)));
-                        }
-
-                        continue;
-                    }
-
-                    string? xmlText = ReadXmlCellText(cellEl, vName, isName, sharedStrings);
-                    if (!string.IsNullOrEmpty(xmlText))
-                    {
-                        StyleMetrics m = styleComposer.GetStyleMetrics(baseStyleIdx);
-                        RecordHeight(rowNum, EstimateTextRowHeight(xmlText, m, GetColWidth(colNum)));
+                        StyleMetrics m = styleComposer.GetStyleMetrics(ParseStyleIndex(cellEl));
+                        RecordHeight(xmlRowNum, EstimateTextRowHeight(text, m, colWidths.GetWidth(colNum)));
                     }
                 }
+
+                xmlIdx++;
             }
-        }
-
-        // 2. Scan patched cells
-        if (patchBuffer.HasAnyCellPatches)
-        {
-            int maxRow = patchBuffer.MaxActiveRow;
-            for (int r = 1; r <= maxRow; r++)
+            else if (activePatchNum < xmlRowNum)
             {
-                RowPatchBuffer? rowBuf = patchBuffer.GetRowOrNull(r);
-                if (rowBuf is null || rowBuf.Count == 0)
+                if (patchRow!.ExplicitHeight.HasValue)
                 {
-                    continue;
+                    rowExistingHeights[activePatchNum] = patchRow.ExplicitHeight.Value;
                 }
 
-                if (rowBuf.ExplicitHeight.HasValue)
+                bool checkMerges = verticalMerges.Count > 0 && activePatchNum >= minMergeRow && activePatchNum <= maxMergeRow;
+                ReadOnlySpan<CellPatch> patches = patchRow.Cells;
+                for (int i = 0; i < patches.Length; i++)
                 {
-                    rowExistingHeights[r] = rowBuf.ExplicitHeight.Value;
-                }
-
-                bool checkMerges = verticalMerges.Count > 0 && r >= minMergeRow && r <= maxMergeRow;
-                ReadOnlySpan<CellPatch> cells = rowBuf.Cells;
-                for (int i = 0; i < cells.Length; i++)
-                {
-                    ref readonly CellPatch patch = ref cells[i];
+                    ref readonly CellPatch patch = ref patches[i];
                     if (patch.Kind != CellPatchKind.SharedString)
                     {
                         continue;
                     }
 
-                    if (checkMerges && IsInRanges(verticalMerges, r, patch.Column))
+                    if (checkMerges && IsInRanges(verticalMerges, activePatchNum, patch.Column))
                     {
                         continue;
                     }
@@ -302,12 +332,95 @@ internal static class WorksheetAutoFitter
                         continue;
                     }
 
-                    int styleIdx = patch.ResolvedBase0Style >= 0
-                        ? patch.ResolvedBase0Style
-                        : (patch.Style is not null ? styleComposer.ResolveStyle(0, patch.Style) : 0);
+                    int styleIdx = ResolvePatchedStyleIndex(baseStyleIdx: 0, in patch, styleComposer);
                     StyleMetrics m = styleComposer.GetStyleMetrics(styleIdx);
-                    RecordHeight(r, EstimateTextRowHeight(text, m, GetColWidth(patch.Column)));
+                    RecordHeight(activePatchNum, EstimateTextRowHeight(text, m, colWidths.GetWidth(patch.Column)));
                 }
+
+                patchRowNum++;
+            }
+            else
+            {
+                XElement rowEl = xmlRows[xmlIdx].Element;
+                RecordXmlRowHeightIfPresent(rowEl, xmlRowNum, rowExistingHeights);
+                if (patchRow!.ExplicitHeight.HasValue)
+                {
+                    rowExistingHeights[xmlRowNum] = patchRow.ExplicitHeight.Value;
+                }
+
+                bool checkMerges = verticalMerges.Count > 0 && xmlRowNum >= minMergeRow && xmlRowNum <= maxMergeRow;
+                List<(int Col, XElement El)> xmlCells = LoadSortedXmlCells(rowEl, cName);
+                ReadOnlySpan<CellPatch> patches = patchRow.Cells;
+                int xIdx = 0;
+                int pIdx = 0;
+
+                while (xIdx < xmlCells.Count || pIdx < patches.Length)
+                {
+                    int xCol = xIdx < xmlCells.Count ? xmlCells[xIdx].Col : int.MaxValue;
+                    int pCol = pIdx < patches.Length ? patches[pIdx].Column : int.MaxValue;
+
+                    if (xCol < pCol)
+                    {
+                        if (!checkMerges || !IsInRanges(verticalMerges, xmlRowNum, xCol))
+                        {
+                            XElement cellEl = xmlCells[xIdx].El;
+                            string? text = ReadXmlCellText(cellEl, vName, isName, sharedStrings);
+                            if (!string.IsNullOrEmpty(text))
+                            {
+                                StyleMetrics m = styleComposer.GetStyleMetrics(ParseStyleIndex(cellEl));
+                                RecordHeight(xmlRowNum, EstimateTextRowHeight(text, m, colWidths.GetWidth(xCol)));
+                            }
+                        }
+
+                        xIdx++;
+                    }
+                    else if (pCol < xCol)
+                    {
+                        ref readonly CellPatch patch = ref patches[pIdx];
+                        if (patch.Kind == CellPatchKind.SharedString &&
+                            (!checkMerges || !IsInRanges(verticalMerges, xmlRowNum, pCol)))
+                        {
+                            string text = sharedStrings.GetTextOrEmpty((int)patch.Int64OrSstValue);
+                            if (!string.IsNullOrEmpty(text))
+                            {
+                                int styleIdx = ResolvePatchedStyleIndex(baseStyleIdx: 0, in patch, styleComposer);
+                                StyleMetrics m = styleComposer.GetStyleMetrics(styleIdx);
+                                RecordHeight(xmlRowNum, EstimateTextRowHeight(text, m, colWidths.GetWidth(pCol)));
+                            }
+                        }
+
+                        pIdx++;
+                    }
+                    else
+                    {
+                        if (!checkMerges || !IsInRanges(verticalMerges, xmlRowNum, xCol))
+                        {
+                            XElement cellEl = xmlCells[xIdx].El;
+                            ref readonly CellPatch patch = ref patches[pIdx];
+                            int baseStyleIdx = ParseStyleIndex(cellEl);
+                            int mergedStyleIdx = ResolvePatchedStyleIndex(baseStyleIdx, in patch, styleComposer);
+
+                            string? text = patch.Kind switch
+                            {
+                                CellPatchKind.StyleOnly => ReadXmlCellText(cellEl, vName, isName, sharedStrings),
+                                CellPatchKind.SharedString => sharedStrings.GetTextOrEmpty((int)patch.Int64OrSstValue),
+                                _ => null
+                            };
+
+                            if (!string.IsNullOrEmpty(text))
+                            {
+                                StyleMetrics m = styleComposer.GetStyleMetrics(mergedStyleIdx);
+                                RecordHeight(xmlRowNum, EstimateTextRowHeight(text, m, colWidths.GetWidth(xCol)));
+                            }
+                        }
+
+                        xIdx++;
+                        pIdx++;
+                    }
+                }
+
+                xmlIdx++;
+                patchRowNum++;
             }
         }
 
@@ -327,6 +440,94 @@ internal static class WorksheetAutoFitter
             }
 
             patchBuffer.SetRowHeight(row, clamped);
+        }
+    }
+
+    private static int ResolvePatchedStyleIndex(int baseStyleIdx, in CellPatch patch, DynamicStyleComposer styleComposer)
+    {
+        if (patch.Style is null)
+        {
+            return baseStyleIdx;
+        }
+
+        if (baseStyleIdx == 0 && patch.ResolvedBase0Style >= 0)
+        {
+            return patch.ResolvedBase0Style;
+        }
+
+        return styleComposer.ResolveStyle(baseStyleIdx, patch.Style);
+    }
+
+    private static List<(int RowNum, XElement Element)> LoadSortedXmlRows(XElement? sheetData, XNamespace ns)
+    {
+        List<(int RowNum, XElement Element)> rows = [];
+        if (sheetData is null)
+        {
+            return rows;
+        }
+
+        XName rowName = ns + "row";
+        int fallbackRow = 1;
+        int prevRow = 0;
+        bool sorted = true;
+
+        foreach (XElement rowEl in sheetData.Elements(rowName))
+        {
+            int r = ParseRowNumber(rowEl, fallbackRow);
+            fallbackRow = r + 1;
+            if (r < prevRow)
+            {
+                sorted = false;
+            }
+
+            prevRow = r;
+            rows.Add((r, rowEl));
+        }
+
+        if (!sorted)
+        {
+            rows.Sort(static (a, b) => a.RowNum.CompareTo(b.RowNum));
+        }
+
+        return rows;
+    }
+
+    private static List<(int Col, XElement El)> LoadSortedXmlCells(XElement rowEl, XName cName)
+    {
+        List<(int Col, XElement El)> cells = [];
+        int fallbackCol = 1;
+        int prevCol = 0;
+        bool sorted = true;
+
+        foreach (XElement cellEl in rowEl.Elements(cName))
+        {
+            int c = ParseCellColumn(cellEl, fallbackCol);
+            fallbackCol = c + 1;
+            if (c < prevCol)
+            {
+                sorted = false;
+            }
+
+            prevCol = c;
+            cells.Add((c, cellEl));
+        }
+
+        if (!sorted)
+        {
+            cells.Sort(static (a, b) => a.Col.CompareTo(b.Col));
+        }
+
+        return cells;
+    }
+
+    private static void RecordXmlRowHeightIfPresent(XElement rowEl, int rowNum, Dictionary<int, double> rowExistingHeights)
+    {
+        string? htAttr = rowEl.Attribute("ht")?.Value;
+        if (!string.IsNullOrEmpty(htAttr) &&
+            double.TryParse(htAttr, NumberStyles.Float, CultureInfo.InvariantCulture, out double existingHt) &&
+            existingHt > 0)
+        {
+            rowExistingHeights[rowNum] = existingHt;
         }
     }
 
@@ -547,7 +748,6 @@ internal static class WorksheetAutoFitter
             return -1;
         }
 
-        // Inspect positive format section before ';'
         int semi = customCode.IndexOf(';', StringComparison.Ordinal);
         ReadOnlySpan<char> section = semi >= 0 ? customCode.AsSpan(0, semi) : customCode.AsSpan();
         bool inQuotes = false;
@@ -812,12 +1012,12 @@ internal static class WorksheetAutoFitter
         return false;
     }
 
-    private static Dictionary<int, double> BuildEffectiveColumnWidths(
+    private static EffectiveColumnWidthLookup BuildEffectiveColumnWidths(
         XElement worksheetRoot,
         XNamespace ns,
         WorksheetPatchBuffer patchBuffer)
     {
-        Dictionary<int, double> widths = [];
+        List<(int Min, int Max, double Width)> xmlSpans = [];
         XElement? colsEl = worksheetRoot.Element(ns + "cols");
         if (colsEl is not null)
         {
@@ -825,23 +1025,15 @@ internal static class WorksheetAutoFitter
             {
                 if (int.TryParse(colEl.Attribute("min")?.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int min) &&
                     int.TryParse(colEl.Attribute("max")?.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int max) &&
-                    double.TryParse(colEl.Attribute("width")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double w))
+                    double.TryParse(colEl.Attribute("width")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double w) &&
+                    w > 0)
                 {
-                    int clampedMax = Math.Min(max, min + 512);
-                    for (int c = min; c <= clampedMax; c++)
-                    {
-                        widths[c] = w;
-                    }
+                    xmlSpans.Add((min, max, w));
                 }
             }
         }
 
-        foreach (KeyValuePair<int, double> kvp in patchBuffer.ColumnWidths)
-        {
-            widths[kvp.Key] = kvp.Value;
-        }
-
-        return widths;
+        return new EffectiveColumnWidthLookup(xmlSpans, patchBuffer.ColumnWidths);
     }
 
     private static int ParseRowNumber(XElement rowEl, int fallback)
@@ -868,5 +1060,39 @@ internal static class WorksheetAutoFitter
                int.TryParse(sAttr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int s)
             ? s
             : 0;
+    }
+
+    private sealed class EffectiveColumnWidthLookup
+    {
+        private readonly List<(int Min, int Max, double Width)> _xmlSpans;
+        private readonly Dictionary<int, double> _overrides;
+
+        public EffectiveColumnWidthLookup(
+            List<(int Min, int Max, double Width)> xmlSpans,
+            Dictionary<int, double> overrides)
+        {
+            _xmlSpans = xmlSpans;
+            _overrides = overrides;
+        }
+
+        public double GetWidth(int column)
+        {
+            if (_overrides.TryGetValue(column, out double overridden) && overridden > 0)
+            {
+                return overridden;
+            }
+
+            // Last matching span wins, matching OOXML reader semantics across all 1..16384 columns
+            for (int i = _xmlSpans.Count - 1; i >= 0; i--)
+            {
+                (int min, int max, double w) = _xmlSpans[i];
+                if (column >= min && column <= max)
+                {
+                    return w;
+                }
+            }
+
+            return 8.43;
+        }
     }
 }

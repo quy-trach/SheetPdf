@@ -91,6 +91,8 @@ internal sealed class DynamicStyleComposer
             return baseStyleIndex;
         }
 
+        ValidateStyle(style);
+
         if (baseStyleIndex == 0 && ReferenceEquals(style, _lastBase0Style) && _lastBase0StyleIndex >= 0)
         {
             return _lastBase0StyleIndex;
@@ -417,6 +419,27 @@ internal sealed class DynamicStyleComposer
             IsModified = true;
         }
 
+        for (int i = 0; i < _fonts.Count; i++)
+        {
+            XElement f = _fonts[i];
+            if (f.Element(_ns + "strike") is null &&
+                f.Element(_ns + "vertAlign") is null &&
+                f.Element(_ns + "outline") is null &&
+                f.Element(_ns + "shadow") is null &&
+                f.Element(_ns + "condense") is null &&
+                f.Element(_ns + "extend") is null)
+            {
+                string fKey = BuildFontSignature(
+                    f.Element(_ns + "name")?.Attribute("val")?.Value ?? "Calibri",
+                    ParseFontSize(f, 11.0),
+                    HasEnabledFontFlag(f, "b"),
+                    HasEnabledFontFlag(f, "i"),
+                    HasEnabledFontFlag(f, "u"),
+                    f.Element(_ns + "color"));
+                _fontKeyToIndex.TryAdd(fKey, i);
+            }
+        }
+
         // 3. Existing fills (OOXML requires index 0 = none, index 1 = gray125)
         XElement fillsEl = GetOrCreateSection(root, "fills");
         _fills = fillsEl.Elements(_ns + "fill").ToList();
@@ -466,6 +489,20 @@ internal sealed class DynamicStyleComposer
             _borders.Add(defBorder);
             bordersEl.SetAttributeValue("count", "1");
             IsModified = true;
+        }
+
+        for (int i = 0; i < _borders.Count; i++)
+        {
+            XElement b = _borders[i];
+            if (b.Attribute("diagonalUp") is null && b.Attribute("diagonalDown") is null)
+            {
+                string bKey = BuildBorderSignature(
+                    b.Element(_ns + "left") ?? new XElement(_ns + "left"),
+                    b.Element(_ns + "right") ?? new XElement(_ns + "right"),
+                    b.Element(_ns + "top") ?? new XElement(_ns + "top"),
+                    b.Element(_ns + "bottom") ?? new XElement(_ns + "bottom"));
+                _borderKeyToIndex.TryAdd(bKey, i);
+            }
         }
 
         // 5. Existing cellXfs
@@ -549,10 +586,10 @@ internal sealed class DynamicStyleComposer
             : null;
         XElement? inheritedColorEl = style.FontColor.HasValue ? null : baseFont?.Element(_ns + "color");
 
-        string colorKey = colorRgb ?? (inheritedColorEl?.ToString(SaveOptions.DisableFormatting) ?? string.Empty);
-        string fontKey = string.Create(
-            CultureInfo.InvariantCulture,
-            $"{fontName}|{fontSize:G6}|{bold}|{italic}|{underline}|{colorKey}");
+        XElement? colorElForKey = colorRgb is not null
+            ? new XElement(_ns + "color", new XAttribute("rgb", colorRgb))
+            : inheritedColorEl;
+        string fontKey = BuildFontSignature(fontName, fontSize, bold, italic, underline, colorElForKey);
 
         if (_fontKeyToIndex.TryGetValue(fontKey, out int existingIndex))
         {
@@ -649,11 +686,7 @@ internal sealed class DynamicStyleComposer
             ? new XElement(d)
             : new XElement(_ns + "diagonal");
 
-        string key = string.Concat(
-            leftEl.ToString(SaveOptions.DisableFormatting), "|",
-            rightEl.ToString(SaveOptions.DisableFormatting), "|",
-            topEl.ToString(SaveOptions.DisableFormatting), "|",
-            bottomEl.ToString(SaveOptions.DisableFormatting));
+        string key = BuildBorderSignature(leftEl, rightEl, topEl, bottomEl);
 
         if (_borderKeyToIndex.TryGetValue(key, out int existingIndex))
         {
@@ -679,7 +712,19 @@ internal sealed class DynamicStyleComposer
     {
         if (!overrideStyle.HasValue)
         {
-            return baseEdge is not null ? new XElement(baseEdge) : new XElement(_ns + edgeName);
+            if (baseEdge is null)
+            {
+                return new XElement(_ns + edgeName);
+            }
+
+            XElement cloned = new(baseEdge);
+            if (overrideColorArgb is not null && !string.IsNullOrEmpty(cloned.Attribute("style")?.Value))
+            {
+                cloned.Elements(_ns + "color").Remove();
+                cloned.Add(new XElement(_ns + "color", new XAttribute("rgb", overrideColorArgb)));
+            }
+
+            return cloned;
         }
 
         if (overrideStyle.Value == CellBorderStyle.None)
@@ -850,6 +895,43 @@ internal sealed class DynamicStyleComposer
                         new XAttribute("borderId", "0"),
                         new XAttribute("xfId", "0")))));
 
+    private static void ValidateStyle(CellStyle style)
+    {
+        if (style.FontSize.HasValue && (!double.IsFinite(style.FontSize.Value) || style.FontSize.Value <= 0))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(style),
+                style.FontSize.Value,
+                "CellStyle.FontSize must be a finite positive number.");
+        }
+
+        if (style.FontName is not null && string.IsNullOrWhiteSpace(style.FontName))
+        {
+            throw new ArgumentException("CellStyle.FontName cannot be empty or whitespace.", nameof(style));
+        }
+    }
+
+    private static string BuildFontSignature(
+        string fontName,
+        double fontSize,
+        bool bold,
+        bool italic,
+        bool underline,
+        XElement? colorEl)
+    {
+        string colorKey = colorEl is not null ? colorEl.ToString(SaveOptions.DisableFormatting) : string.Empty;
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"{fontName}|{fontSize:G6}|{bold}|{italic}|{underline}|{colorKey}");
+    }
+
+    private static string BuildBorderSignature(XElement leftEl, XElement rightEl, XElement topEl, XElement bottomEl) =>
+        string.Concat(
+            leftEl.ToString(SaveOptions.DisableFormatting), "|",
+            rightEl.ToString(SaveOptions.DisableFormatting), "|",
+            topEl.ToString(SaveOptions.DisableFormatting), "|",
+            bottomEl.ToString(SaveOptions.DisableFormatting));
+
     private static bool HasFontOverride(CellStyle style) =>
         style.FontName is not null ||
         style.FontSize.HasValue ||
@@ -862,7 +944,8 @@ internal sealed class DynamicStyleComposer
         style.BorderLeft.HasValue ||
         style.BorderRight.HasValue ||
         style.BorderTop.HasValue ||
-        style.BorderBottom.HasValue;
+        style.BorderBottom.HasValue ||
+        style.BorderColor.HasValue;
 
     private bool HasEnabledFontFlag(XElement? fontEl, string localName)
     {
