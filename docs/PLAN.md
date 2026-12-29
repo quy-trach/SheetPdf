@@ -44,7 +44,7 @@
 
 ### Phase 4 — Packaging, CI & Production Migration (`v1.0.0`)
 - [x] **Step 4.1:** Automated 5,000-row & 32-thread concurrency/locale stress tests, 100k-row Excel & 20k-row PDF benchmark harness (`benchmarks/SheetPdf.Benchmarks`), PDF hot-path allocation optimization (-64% GC alloc / +37% speed), Win+Linux CI smoke & pack verification, international `README.md`, and `docs/ARCHITECTURE.md`.
-- [x] **Step 4.2:** Real-world ASP.NET Core production validation on `RoomEase` (migrated all 16 templates across modules 4–7 off `Aspose.Cells`, removed startup warmup & `SemaphoreSlim(3)` lock, added `PdfExportOptions.SheetIndex` & `WrapOverflowingCells` from live visual audit).
+- [x] **Step 4.2:** Real-world ASP.NET Core production validation across 16 enterprise templates (replaced commercial Excel/PDF engine, removed startup warmup & `SemaphoreSlim(3)` lock, added `PdfExportOptions.SheetIndex` & `WrapOverflowingCells` from live visual audit).
 - [x] **Step 4.3:** Bump package version to `1.0.0`, author `CHANGELOG.md`, verify `SheetPdf.1.0.0.nupkg`, and tag `v1.0.0`.
 
 ---
