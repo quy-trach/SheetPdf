@@ -17,6 +17,31 @@ public readonly record struct CellAddress : IComparable<CellAddress>
     /// </summary>
     public const int MaxColumn = 16_384;
 
+    private static readonly string[] CachedColumnNames = BuildColumnNameCache(702);
+
+    private static string[] BuildColumnNameCache(int count)
+    {
+        string[] cache = new string[count + 1];
+        cache[0] = string.Empty;
+        Span<char> buffer = stackalloc char[3];
+        for (int col = 1; col <= count; col++)
+        {
+            int pos = buffer.Length;
+            int current = col;
+            while (current > 0)
+            {
+                current--;
+                pos--;
+                buffer[pos] = (char)('A' + (current % 26));
+                current /= 26;
+            }
+
+            cache[col] = new string(buffer[pos..]);
+        }
+
+        return cache;
+    }
+
     /// <summary>
     /// Initializes a new instance of the <see cref="CellAddress"/> struct.
     /// </summary>
@@ -84,6 +109,11 @@ public readonly record struct CellAddress : IComparable<CellAddress>
             throw new ArgumentOutOfRangeException(nameof(column), column, "Excel column must be between 1 and 16,384.");
         }
 
+        if (column < CachedColumnNames.Length)
+        {
+            return CachedColumnNames[column];
+        }
+
         Span<char> buffer = stackalloc char[3];
         int pos = buffer.Length;
         int current = column;
@@ -97,6 +127,41 @@ public readonly record struct CellAddress : IComparable<CellAddress>
         }
 
         return new string(buffer[pos..]);
+    }
+
+    internal static int WriteRelativeAddress(Span<char> destination, int row, int column)
+    {
+        int written = 0;
+        if ((uint)column < (uint)CachedColumnNames.Length)
+        {
+            string colName = CachedColumnNames[column];
+            colName.AsSpan().CopyTo(destination);
+            written = colName.Length;
+        }
+        else
+        {
+            Span<char> colBuf = stackalloc char[3];
+            int pos = colBuf.Length;
+            int current = column;
+            while (current > 0)
+            {
+                current--;
+                pos--;
+                colBuf[pos] = (char)('A' + (current % 26));
+                current /= 26;
+            }
+
+            ReadOnlySpan<char> colSlice = colBuf[pos..];
+            colSlice.CopyTo(destination);
+            written = colSlice.Length;
+        }
+
+        if (!row.TryFormat(destination[written..], out int rowLen, provider: CultureInfo.InvariantCulture))
+        {
+            throw new InvalidOperationException("Destination buffer is too small for cell address.");
+        }
+
+        return written + rowLen;
     }
 
     /// <summary>

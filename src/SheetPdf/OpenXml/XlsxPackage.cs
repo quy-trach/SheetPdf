@@ -417,7 +417,7 @@ internal sealed class XlsxPackage
         return new XlsxPackage(clonedOrder, clonedParts);
     }
 
-    public void Save(string filePath)
+    public void Save(string filePath, CompressionLevel compressionLevel = CompressionLevel.Optimal)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
         string? dir = Path.GetDirectoryName(Path.GetFullPath(filePath));
@@ -427,10 +427,10 @@ internal sealed class XlsxPackage
         }
 
         using FileStream fs = new(filePath, FileMode.Create, FileAccess.Write, FileShare.None);
-        Save(fs);
+        Save(fs, compressionLevel);
     }
 
-    public void Save(Stream outputStream)
+    public void Save(Stream outputStream, CompressionLevel compressionLevel = CompressionLevel.Optimal)
     {
         ArgumentNullException.ThrowIfNull(outputStream);
         using ZipArchive archive = new(outputStream, ZipArchiveMode.Create, leaveOpen: true);
@@ -442,16 +442,16 @@ internal sealed class XlsxPackage
                 continue;
             }
 
-            ZipArchiveEntry entry = archive.CreateEntry(partName, CompressionLevel.Optimal);
+            ZipArchiveEntry entry = archive.CreateEntry(partName, compressionLevel);
             using Stream entryStream = entry.Open();
             entryStream.Write(data, 0, data.Length);
         }
     }
 
-    public byte[] ToBytes()
+    public byte[] ToBytes(CompressionLevel compressionLevel = CompressionLevel.Optimal)
     {
         using MemoryStream ms = new();
-        Save(ms);
+        Save(ms, compressionLevel);
         return ms.ToArray();
     }
 }

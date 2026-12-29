@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO.Compression;
 using SheetPdf.OpenXml;
 using SheetPdf.Template;
 
@@ -149,6 +150,12 @@ public sealed class TemplateOptions
     public long MaxDecompressedBytes { get; set; } = XlsxPackage.DefaultMaxDecompressedBytes;
 
     /// <summary>
+    /// Gets or sets the ZIP compression level used when saving <c>.xlsx</c> workbooks.
+    /// Defaults to <see cref="CompressionLevel.Fastest"/> for high throughput on large spreadsheets.
+    /// </summary>
+    public CompressionLevel CompressionLevel { get; set; } = CompressionLevel.Fastest;
+
+    /// <summary>
     /// Registers or replaces a named <see cref="ITemplateFormatter"/>.
     /// </summary>
     /// <param name="formatter">Formatter instance to register.</param>
@@ -177,7 +184,8 @@ public sealed class TemplateOptions
             MissingPropertyBehavior = MissingPropertyBehavior,
             SheetNames = SheetNames is not null ? SheetNames.ToArray() : null,
             FormatCulture = FormatCulture ?? CultureInfo.InvariantCulture,
-            MaxDecompressedBytes = MaxDecompressedBytes
+            MaxDecompressedBytes = MaxDecompressedBytes,
+            CompressionLevel = CompressionLevel
         };
 
         copy._formatters.Clear();

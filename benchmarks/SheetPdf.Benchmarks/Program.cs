@@ -71,6 +71,18 @@ foreach (int rows in pdfScales)
     RunTemplatePdfScale(reportBlueprint, fonts, rows);
 }
 
+Console.WriteLine();
+Console.WriteLine("## 5. Wide Dynamic-Column Report (Template + 76 Dynamic Styled Columns + AutoFit + Streaming Flush)");
+Console.WriteLine();
+Console.WriteLine("| Rows x Cols | Total Cells | Render | 76-Col SetCell | AutoFit | Save `.xlsx` | Total Time | `.xlsx` Size | Allocated |");
+Console.WriteLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
+
+int[] wideScales = quickMode ? [1_000] : [1_000, 9_000];
+foreach (int rows in wideScales)
+{
+    RunWideDynamicReportScale(reportBlueprint, rows, dynamicColumns: 76);
+}
+
 return 0;
 
 static void Warmup(CompiledSheetTemplate invoiceBlueprint, CompiledSheetTemplate reportBlueprint, FontRegistry fonts)
@@ -224,6 +236,73 @@ static void RunTemplatePdfScale(CompiledSheetTemplate blueprint, FontRegistry fo
     Console.WriteLine(string.Create(
         CultureInfo.InvariantCulture,
         $"| {rowCount:N0} | {doc.Pages.Count:N0} | {ms:N0} ms | {pagesPerSec:N1} pages/s | {FormatBytes(pdfBytes.Length)} | {FormatBytes(alloc)} |"));
+}
+
+static void RunWideDynamicReportScale(CompiledSheetTemplate blueprint, int rowCount, int dynamicColumns)
+{
+    object model = BuildReportModel(rowCount);
+    const int firstDynamicCol = 12;
+    const int firstDataRow = 6;
+    int totalRow = firstDataRow + rowCount;
+
+    CellStyle groupStyle = new() { Bold = true, FontColor = new PdfColor(0, 0, 255) };
+    CellStyle greenHeader = new CellStyle { BackgroundColor = new PdfColor(226, 239, 218), Bold = true }.WithAllBorders();
+    CellStyle yellowHeader = new CellStyle { BackgroundColor = new PdfColor(255, 242, 204), Bold = true }.WithAllBorders();
+    CellStyle decimalStyle = new() { NumberFormat = "#,##0.00000" };
+    CellStyle amountStyle = new() { NumberFormat = "#,##0" };
+
+    ForceGc();
+    long allocBefore = GC.GetTotalAllocatedBytes(precise: true);
+    Stopwatch totalSw = Stopwatch.StartNew();
+
+    Stopwatch stepSw = Stopwatch.StartNew();
+    RenderedWorkbook wb = blueprint.Render(model)
+        .ReplaceText("XXX", "VN-HCM-01")
+        .ReplaceText("YYYY/MM", "2026/12");
+    double renderMs = stepSw.Elapsed.TotalMilliseconds;
+
+    stepSw.Restart();
+    for (int c = 0; c < dynamicColumns; c++)
+    {
+        int col = firstDynamicCol + c;
+        bool isRate = c < 30;
+        if (c is 0 or 15 or 30 or 55)
+        {
+            wb.SetCell(4, col, $"Category Group {(c / 15) + 1}", groupStyle);
+        }
+
+        wb.SetCell(5, col, $"Metric {c + 1:D2} - Synthetic Column", isRate ? greenHeader : yellowHeader);
+        CellStyle valueStyle = isRate ? decimalStyle : amountStyle;
+        decimal colSum = 0m;
+
+        for (int r = 0; r < rowCount; r++)
+        {
+            decimal val = isRate ? ((r + c) % 40) * 0.25m : ((r % 50) + c) * 10_000m;
+            colSum += val;
+            wb.SetCell(firstDataRow + r, col, val, valueStyle);
+        }
+
+        wb.SetCell(totalRow, col, colSum, valueStyle);
+    }
+
+    double setCellMs = stepSw.Elapsed.TotalMilliseconds;
+
+    stepSw.Restart();
+    wb.AutoFitColumns();
+    wb.AutoFitRows();
+    double autoFitMs = stepSw.Elapsed.TotalMilliseconds;
+
+    stepSw.Restart();
+    byte[] xlsxBytes = wb.ToExcelBytes();
+    double saveMs = stepSw.Elapsed.TotalMilliseconds;
+    totalSw.Stop();
+
+    long alloc = GC.GetTotalAllocatedBytes(precise: true) - allocBefore;
+    long totalCells = (long)(rowCount + 2) * (11 + dynamicColumns);
+
+    Console.WriteLine(string.Create(
+        CultureInfo.InvariantCulture,
+        $"| {rowCount:N0} x {11 + dynamicColumns} | {totalCells:N0} | {renderMs:N0} ms | {setCellMs:N0} ms | {autoFitMs:N0} ms | {saveMs:N0} ms | **{totalSw.Elapsed.TotalMilliseconds:N0} ms** | {FormatBytes(xlsxBytes.Length)} | {FormatBytes(alloc)} |"));
 }
 
 static void ForceGc()
