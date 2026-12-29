@@ -29,10 +29,8 @@ internal static class TableRowRepeater
         TemplateOptions options,
         SharedStringTable sharedStrings,
         StyleSheetInfo styles,
-        XDocument? stylesDoc,
-        Dictionary<int, int> derivedDateStyles,
+        DynamicStyleComposer styleComposer,
         HashSet<XElement> processedRows,
-        ref bool stylesDirty,
         out bool sheetModified)
     {
         sheetModified = false;
@@ -138,9 +136,7 @@ internal static class TableRowRepeater
                         options,
                         sharedStrings,
                         styles,
-                        stylesDoc,
-                        derivedDateStyles,
-                        ref stylesDirty);
+                        styleComposer);
 
                     expandedRows.Add(clonedRow);
                     processedRows.Add(clonedRow);
@@ -494,9 +490,7 @@ internal static class TableRowRepeater
         TemplateOptions options,
         SharedStringTable sharedStrings,
         StyleSheetInfo styles,
-        XDocument? stylesDoc,
-        Dictionary<int, int> derivedDateStyles,
-        ref bool stylesDirty)
+        DynamicStyleComposer styleComposer)
     {
         int targetRowNumber = templateRowNumber + itemOffset;
         XElement rowEl = new(ns + "row", new XAttribute("r", targetRowNumber.ToString(CultureInfo.InvariantCulture)));
@@ -581,9 +575,7 @@ internal static class TableRowRepeater
                         resolvedVal,
                         sharedStrings,
                         styles,
-                        stylesDoc,
-                        derivedDateStyles,
-                        ref stylesDirty,
+                        styleComposer,
                         options.FormatCulture);
                     rowEl.Add(cellEl);
                     continue;
@@ -626,9 +618,7 @@ internal static class TableRowRepeater
                     toWrite,
                     sharedStrings,
                     styles,
-                    stylesDoc,
-                    derivedDateStyles,
-                    ref stylesDirty,
+                    styleComposer,
                     options.FormatCulture);
                 rowEl.Add(cellEl);
             }

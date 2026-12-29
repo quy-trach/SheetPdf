@@ -48,7 +48,7 @@ internal sealed class RowPatchBuffer
 
     public ref CellPatch GetCellRef(int index) => ref _cells[index];
 
-    public void SetCell(in CellPatch incoming, bool preserveExistingStyleWhenNull)
+    public void SetCell(in CellPatch incoming, bool preserveExistingStyleWhenNull, DynamicStyleComposer styleComposer)
     {
         int col = incoming.Column;
 
@@ -62,14 +62,14 @@ internal sealed class RowPatchBuffer
 
         if (col == _cells[_count - 1].Column)
         {
-            MergeIntoSlot(ref _cells[_count - 1], in incoming, preserveExistingStyleWhenNull);
+            MergeIntoSlot(ref _cells[_count - 1], in incoming, preserveExistingStyleWhenNull, styleComposer);
             return;
         }
 
         int idx = BinarySearchColumn(col);
         if (idx >= 0)
         {
-            MergeIntoSlot(ref _cells[idx], in incoming, preserveExistingStyleWhenNull);
+            MergeIntoSlot(ref _cells[idx], in incoming, preserveExistingStyleWhenNull, styleComposer);
             return;
         }
 
@@ -142,7 +142,11 @@ internal sealed class RowPatchBuffer
         return false;
     }
 
-    private static void MergeIntoSlot(ref CellPatch target, in CellPatch incoming, bool preserveExistingStyleWhenNull)
+    private static void MergeIntoSlot(
+        ref CellPatch target,
+        in CellPatch incoming,
+        bool preserveExistingStyleWhenNull,
+        DynamicStyleComposer styleComposer)
     {
         CellStyle? existingStyle = target.Style;
         int existingBase0 = target.ResolvedBase0Style;
@@ -156,8 +160,9 @@ internal sealed class RowPatchBuffer
         }
         else if (incoming.Style is not null && existingStyle is not null)
         {
-            target.Style = CellStyle.Merge(existingStyle, incoming.Style);
-            target.ResolvedBase0Style = -1;
+            CellStyle merged = CellStyle.Merge(existingStyle, incoming.Style);
+            target.Style = merged;
+            target.ResolvedBase0Style = styleComposer.ResolveStyle(0, merged);
         }
     }
 
@@ -264,7 +269,7 @@ internal sealed class WorksheetPatchBuffer
             sharedStrings,
             formatCulture);
 
-        rowBuf.SetCell(in patch, preserveExistingStyleWhenNull: true);
+        rowBuf.SetCell(in patch, preserveExistingStyleWhenNull: true, styleComposer);
         RecordCellBounds(row, column);
     }
 

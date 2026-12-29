@@ -125,11 +125,8 @@ public sealed class RenderedWorkbook
     private readonly Dictionary<string, XDocument> _loadedSheetDocs = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _dirtySheetParts = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, WorksheetPatchBuffer> _patchBuffers = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<int, int> _derivedDateStyles = [];
     private readonly string _stylesPartPath;
-    private readonly XDocument? _stylesDoc;
     private readonly DynamicStyleComposer _styleComposer;
-    private bool _stylesDirty;
     private bool _valuesModified;
     private bool _needsFlush;
 
@@ -139,8 +136,8 @@ public sealed class RenderedWorkbook
         _options = options;
         _workbook = WorkbookStructure.Load(package);
         _stylesPartPath = ResolveStylesPartPath();
-        _stylesDoc = _package.LoadPartXml(_stylesPartPath);
-        _styleComposer = new DynamicStyleComposer(_stylesDoc, _workbook.Styles);
+        XDocument? stylesDoc = _package.LoadPartXml(_stylesPartPath);
+        _styleComposer = new DynamicStyleComposer(stylesDoc, _workbook.Styles);
     }
 
     /// <summary>
@@ -560,10 +557,8 @@ public sealed class RenderedWorkbook
                 _options,
                 _workbook.SharedStrings,
                 _workbook.Styles,
-                _stylesDoc,
-                _derivedDateStyles,
+                _styleComposer,
                 processedTableRows,
-                ref _stylesDirty,
                 out bool tableModified);
 
             if (tableModified)
@@ -793,9 +788,7 @@ public sealed class RenderedWorkbook
                             resolvedValue,
                             _workbook.SharedStrings,
                             _workbook.Styles,
-                            _stylesDoc,
-                            _derivedDateStyles,
-                            ref _stylesDirty,
+                            _styleComposer,
                             _options.FormatCulture);
 
                         sheetModified = true;
@@ -833,9 +826,7 @@ public sealed class RenderedWorkbook
                         valueToWrite,
                         _workbook.SharedStrings,
                         _workbook.Styles,
-                        _stylesDoc,
-                        _derivedDateStyles,
-                        ref _stylesDirty,
+                        _styleComposer,
                         _options.FormatCulture);
 
                     sheetModified = true;
@@ -857,16 +848,43 @@ public sealed class RenderedWorkbook
         XElement? root = doc.Root;
         bool modified = false;
 
+        _patchBuffers.TryGetValue(sheet.PartPath, out WorksheetPatchBuffer? patchBuffer);
+
         if (root is not null)
         {
             XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(root);
             XElement? sheetData = root.Element(ns + "sheetData");
             if (sheetData is not null)
             {
+                int fallbackRow = 1;
                 foreach (XElement rowEl in sheetData.Elements(ns + "row"))
                 {
+                    string? rAttr = rowEl.Attribute("r")?.Value;
+                    int rowNum = !string.IsNullOrEmpty(rAttr) &&
+                                 int.TryParse(rAttr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedRow)
+                        ? parsedRow
+                        : fallbackRow;
+                    fallbackRow = rowNum + 1;
+
+                    RowPatchBuffer? patchRow = patchBuffer?.GetRowOrNull(rowNum);
+                    int fallbackCol = 1;
+
                     foreach (XElement cellEl in rowEl.Elements(ns + "c"))
                     {
+                        string? cAttr = cellEl.Attribute("r")?.Value;
+                        int colNum = !string.IsNullOrEmpty(cAttr) && CellAddress.TryParse(cAttr, out CellAddress parsedAddr)
+                            ? parsedAddr.Column
+                            : fallbackCol;
+                        fallbackCol = colNum + 1;
+
+                        // Skip XML cell if SetCell already overwrote its value in WorksheetPatchBuffer
+                        if (patchRow is not null &&
+                            patchRow.TryGetCell(colNum, out CellPatch existingPatch) &&
+                            existingPatch.Kind != CellPatchKind.StyleOnly)
+                        {
+                            continue;
+                        }
+
                         if (!TryReadTextItemFromCell(cellEl, ns, out SharedStringItem? item) || item is null)
                         {
                             continue;
@@ -884,9 +902,7 @@ public sealed class RenderedWorkbook
                             toWrite,
                             _workbook.SharedStrings,
                             _workbook.Styles,
-                            _stylesDoc,
-                            _derivedDateStyles,
-                            ref _stylesDirty,
+                            _styleComposer,
                             _options.FormatCulture);
 
                         modified = true;
@@ -896,7 +912,7 @@ public sealed class RenderedWorkbook
             }
         }
 
-        if (_patchBuffers.TryGetValue(sheet.PartPath, out WorksheetPatchBuffer? patchBuffer) &&
+        if (patchBuffer is not null &&
             patchBuffer.ReplaceTextInSharedStrings(oldValue, newValue, _workbook.SharedStrings))
         {
             modified = true;
@@ -1083,10 +1099,6 @@ public sealed class RenderedWorkbook
         if (_styleComposer.IsModified)
         {
             _styleComposer.EnsureDefaultWorkbookStylesRegistered(_package, _stylesPartPath, _workbook.WorkbookPartPath);
-        }
-        else if (_stylesDirty && _stylesDoc is not null)
-        {
-            _package.SetPartXml(_stylesPartPath, _stylesDoc);
         }
 
         if (_valuesModified)

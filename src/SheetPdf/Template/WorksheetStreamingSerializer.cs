@@ -96,6 +96,7 @@ internal static class WorksheetStreamingSerializer
                 }
             }
 
+            bool wroteDimension = false;
             bool wroteCols = false;
             bool wroteSheetData = false;
             XElement? existingSheetData = root.Element(ns + "sheetData");
@@ -117,7 +118,17 @@ internal static class WorksheetStreamingSerializer
                         child.WriteTo(writer);
                     }
 
+                    wroteDimension = true;
                     continue;
+                }
+
+                // If template omitted <dimension>, emit it strictly after <sheetPr> (OOXML CT_Worksheet sequence)
+                if (!wroteDimension && updatedDimension is not null && !string.Equals(local, "sheetPr", StringComparison.Ordinal))
+                {
+                    WriteElementStart(writer, rootPrefix, "dimension", nsUri);
+                    writer.WriteAttributeString("ref", updatedDimension);
+                    writer.WriteEndElement();
+                    wroteDimension = true;
                 }
 
                 if (string.Equals(local, "cols", StringComparison.Ordinal))
@@ -185,6 +196,13 @@ internal static class WorksheetStreamingSerializer
 
             if (!wroteSheetData)
             {
+                if (!wroteDimension && updatedDimension is not null)
+                {
+                    WriteElementStart(writer, rootPrefix, "dimension", nsUri);
+                    writer.WriteAttributeString("ref", updatedDimension);
+                    writer.WriteEndElement();
+                }
+
                 if (updatedCols is not null && !wroteCols)
                 {
                     updatedCols.WriteTo(writer);
@@ -233,11 +251,24 @@ internal static class WorksheetStreamingSerializer
         if (existingSheetData is not null)
         {
             int fallbackRow = 1;
+            int prevRow = 0;
+            bool rowsSorted = true;
             foreach (XElement rowEl in existingSheetData.Elements(rowName))
             {
                 int r = ParseRowNumber(rowEl, fallbackRow);
                 fallbackRow = r + 1;
+                if (r < prevRow)
+                {
+                    rowsSorted = false;
+                }
+
+                prevRow = r;
                 xmlRows.Add((r, rowEl));
+            }
+
+            if (!rowsSorted)
+            {
+                xmlRows.Sort(static (a, b) => a.RowNum.CompareTo(b.RowNum));
             }
         }
 
@@ -458,14 +489,27 @@ internal static class WorksheetStreamingSerializer
             writer.WriteAttributeString("customHeight", "1");
         }
 
-        // Gather XML cells in this row (typically small fixed template column count; ascending column order)
+        // Gather XML cells in this row (defensively sorted for sloppy third-party templates)
         List<(int Col, XElement El)> xmlCells = [];
         int fallbackCol = 1;
+        int prevCol = 0;
+        bool cellsSorted = true;
         foreach (XElement cellEl in xmlRow.Elements(cName))
         {
             int c = ParseCellColumn(cellEl, fallbackCol);
             fallbackCol = c + 1;
+            if (c < prevCol)
+            {
+                cellsSorted = false;
+            }
+
+            prevCol = c;
             xmlCells.Add((c, cellEl));
+        }
+
+        if (!cellsSorted)
+        {
+            xmlCells.Sort(static (a, b) => a.Col.CompareTo(b.Col));
         }
 
         ReadOnlySpan<CellPatch> patches = patchRow.Cells;
@@ -957,6 +1001,13 @@ internal static class WorksheetStreamingSerializer
 
         public void Append(string text)
         {
+            if (text.Length > _buffer.Length)
+            {
+                Flush();
+                _writer.WriteRaw(text);
+                return;
+            }
+
             if (_pos + text.Length > _buffer.Length)
             {
                 Flush();

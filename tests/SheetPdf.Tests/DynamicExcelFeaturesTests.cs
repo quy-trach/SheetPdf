@@ -486,6 +486,388 @@ public sealed class DynamicExcelFeaturesTests
         Assert.Equal(expectedLastColTotal, decimal.Parse(actualTotalText, CultureInfo.InvariantCulture));
     }
 
+    [Fact]
+    public void AutoFitColumns_InheritsExistingTemplateCellStyle_WhenSetCellOverridesWithoutStyle()
+    {
+        // Build a template where cell B2 already has custom number format #,##0.00000 and bold 14pt font
+        string templatePath = Path.Combine(GoldenDir, "02_report_multipage.xlsx");
+        byte[] styledTemplate = SheetTemplate.Render(templatePath, new { Items = Array.Empty<object>() })
+            .SetCell(2, 12, 1m, new CellStyle { NumberFormat = "#,##0.00000", Bold = true, FontSize = 14.0 })
+            .ToExcelBytes();
+
+        // Override L2 with 0m WITHOUT passing a style -> AutoFitColumns must inherit L2's template style (#,##0.00000 + bold 14pt)
+        byte[] outBytes = SheetTemplate.Render(styledTemplate, new { Items = Array.Empty<object>() })
+            .SetCell(2, 12, 0m)
+            .AutoFitColumns(minWidth: 5.0, maxWidth: 160.0)
+            .ToExcelBytes();
+
+        XlsxPackage pkg = XlsxPackage.Load(outBytes);
+        WorkbookStructure wb = WorkbookStructure.Load(pkg);
+        XDocument doc = pkg.LoadPartXml(wb.GetWorksheet().PartPath)!;
+        XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(doc.Root!);
+        Dictionary<int, double> widths = ReadColumnWidths(doc.Root!, ns);
+
+        // "0.00000" (7 chars) * 1.05 * (14/11) * 1.08 + 3.2 ~= 13.3 -> must be well above plain "0" (~4.25)
+        Assert.True(widths[12] >= 12.0, $"Expected inherited #,##0.00000 14pt bold width >= 12.0, got {widths[12]}");
+    }
+
+    [Fact]
+    public void AutoFitRows_InheritsTemplateWrapText_WhenSetCellOverridesWithoutStyle()
+    {
+        string templatePath = Path.Combine(GoldenDir, "02_report_multipage.xlsx");
+        byte[] wrappedTemplate = SheetTemplate.Render(templatePath, new { Items = Array.Empty<object>() })
+            .SetCell(2, 12, "Init", new CellStyle { WrapText = true })
+            .SetColumnWidth(12, 12.0)
+            .ToExcelBytes();
+
+        // Override L2 with long text WITHOUT passing WrapText -> AutoFitRows must inherit template wrapText="1"
+        byte[] outBytes = SheetTemplate.Render(wrappedTemplate, new { Items = Array.Empty<object>() })
+            .SetCell(2, 12, "This long description must wrap across multiple lines inside narrow column L")
+            .AutoFitRows()
+            .ToExcelBytes();
+
+        XlsxPackage pkg = XlsxPackage.Load(outBytes);
+        WorkbookStructure wb = WorkbookStructure.Load(pkg);
+        XDocument doc = pkg.LoadPartXml(wb.GetWorksheet().PartPath)!;
+        XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(doc.Root!);
+
+        double row2Height = GetRowHeight(doc, ns, 2);
+        Assert.True(row2Height >= 60.0, $"Expected inherited WrapText row height >= 60pt, got {row2Height}");
+    }
+
+    [Fact]
+    public void TableRowRepeater_DerivedDateStyle_SyncsIntoStyleSheetInfoForAutoFit()
+    {
+        // Create a template whose repeating cell {{Items.When}} has General style (numFmtId=0)
+        byte[] templateBytes = BuildMinimalWorkbook(
+            sheetXml: """
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <dimension ref="A1:A2"/>
+                  <sheetData>
+                    <row r="1"><c r="A1" t="inlineStr"><is><t>D</t></is></c></row>
+                    <row r="2"><c r="A2" t="inlineStr"><is><t>{{Items.When}}</t></is></c></row>
+                  </sheetData>
+                </worksheet>
+                """);
+
+        byte[] outBytes = SheetTemplate.Render(templateBytes, new
+        {
+            Items = new[] { new { When = new DateTime(2026, 12, 29) } }
+        })
+        .AutoFitColumns(minWidth: 4.0, maxWidth: 160.0)
+        .ToExcelBytes();
+
+        XlsxPackage pkg = XlsxPackage.Load(outBytes);
+        WorkbookStructure wb = WorkbookStructure.Load(pkg);
+        XDocument doc = pkg.LoadPartXml(wb.GetWorksheet().PartPath)!;
+        XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(doc.Root!);
+        Dictionary<int, double> widths = ReadColumnWidths(doc.Root!, ns);
+
+        // Derived date style (numFmtId=14) must be recognized by AutoFit (~14.2 chars, not raw "46385" ~8.5)
+        Assert.True(widths[1] >= 13.0, $"Expected date auto-fit width >= 13.0, got {widths[1]}");
+        Assert.True(wb.Styles.IsDateStyle(GetCellStyleIndex(doc, ns, "A2")));
+    }
+
+    [Fact]
+    public void CellStyle_BorderColorAlone_RecolorsExistingTemplateBorders_AndInvalidFontSizeThrows()
+    {
+        string templatePath = Path.Combine(GoldenDir, "02_report_multipage.xlsx");
+        byte[] borderedTemplate = SheetTemplate.Render(templatePath, new { Items = Array.Empty<object>() })
+            .SetCell(2, 12, "Box", CellStyle.AllBorders(CellBorderStyle.Thin))
+            .ToExcelBytes();
+
+        // Recolor existing borders using ONLY BorderColor
+        byte[] recoloredBytes = SheetTemplate.Render(borderedTemplate, new { Items = Array.Empty<object>() })
+            .SetCellStyle(2, 12, new CellStyle { BorderColor = new PdfColor(255, 0, 0) })
+            .ToExcelBytes();
+
+        XlsxPackage pkg = XlsxPackage.Load(recoloredBytes);
+        WorkbookStructure wb = WorkbookStructure.Load(pkg);
+        XDocument doc = pkg.LoadPartXml(wb.GetWorksheet().PartPath)!;
+        XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(doc.Root!);
+        ExcelStyleSheet styles = ExcelStyleSheet.Load(pkg);
+
+        ExcelCellStyle cellStyle = styles.GetStyle(GetCellStyleIndex(doc, ns, "L2"));
+        Assert.Equal(ExcelBorderStyle.Thin, cellStyle.Border.Top.Style);
+        Assert.Equal(new PdfColor(255, 0, 0), cellStyle.Border.Top.Color);
+        Assert.Equal(new PdfColor(255, 0, 0), cellStyle.Border.Bottom.Color);
+
+        // Invalid FontSize and empty FontName must throw rather than corrupting styles.xml
+        RenderedWorkbook invalidWb = SheetTemplate.Render(templatePath, new { Items = Array.Empty<object>() });
+        Assert.Throws<ArgumentOutOfRangeException>(() => invalidWb.SetCell(2, 12, "X", new CellStyle { FontSize = 0 }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => invalidWb.SetCell(2, 12, "X", new CellStyle { FontSize = -5 }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => invalidWb.SetCell(2, 12, "X", new CellStyle { FontSize = double.NaN }));
+        Assert.Throws<ArgumentException>(() => invalidWb.SetCell(2, 12, "X", new CellStyle { FontName = "   " }));
+    }
+
+    [Fact]
+    public void StreamingSerializer_MinimalTemplateWithoutDimensionAndUnsortedXml_EmitsValidDimensionAndSortedCells()
+    {
+        // Deliberately omit <dimension> and place rows/cells out of ascending order
+        byte[] minimalTemplate = BuildMinimalWorkbook(
+            sheetXml: """
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <sheetPr/>
+                  <sheetData>
+                    <row r="5"><c r="D5"><v>40</v></c><c r="A5"><v>10</v></c></row>
+                    <row r="2"><c r="C2"><v>30</v></c><c r="B2"><v>20</v></c></row>
+                  </sheetData>
+                </worksheet>
+                """);
+
+        byte[] outBytes = SheetTemplate.Render(minimalTemplate, new { })
+            .SetCell(2, 1, "First")
+            .SetCell(5, 2, 25)
+            .SetCell(8, 6, 99)
+            .ToExcelBytes();
+
+        XlsxPackage pkg = XlsxPackage.Load(outBytes);
+        WorkbookStructure wb = WorkbookStructure.Load(pkg);
+        XDocument doc = pkg.LoadPartXml(wb.GetWorksheet().PartPath)!;
+        XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(doc.Root!);
+
+        // <dimension> must be emitted in strict CT_Worksheet order (after sheetPr, before sheetData)
+        List<string> children = doc.Root!.Elements().Select(e => e.Name.LocalName).ToList();
+        Assert.Equal("sheetPr", children[0]);
+        Assert.Equal("dimension", children[1]);
+        Assert.Equal("A2:F8", doc.Root!.Element(ns + "dimension")!.Attribute("ref")!.Value);
+
+        // Rows and cells must be strictly ascending
+        List<int> rowNums = doc.Root!.Element(ns + "sheetData")!
+            .Elements(ns + "row")
+            .Select(r => int.Parse(r.Attribute("r")!.Value, CultureInfo.InvariantCulture))
+            .ToList();
+        Assert.Equal([2, 5, 8], rowNums);
+
+        XElement row2 = doc.Root!.Element(ns + "sheetData")!.Elements(ns + "row").First();
+        List<string> row2Cells = row2.Elements(ns + "c").Select(c => c.Attribute("r")!.Value).ToList();
+        Assert.Equal(["A2", "B2", "C2"], row2Cells);
+
+        XElement row5 = doc.Root!.Element(ns + "sheetData")!.Elements(ns + "row").Skip(1).First();
+        List<string> row5Cells = row5.Elements(ns + "c").Select(c => c.Attribute("r")!.Value).ToList();
+        Assert.Equal(["A5", "B5", "D5"], row5Cells);
+    }
+
+    [Fact]
+    public void SharedStringTable_SanitizesInvalidXmlControlCharacters_FromTemplateBindingAndSetCell()
+    {
+        byte[] templateBytes = BuildMinimalWorkbook(
+            sheetXml: """
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <dimension ref="A1:A2"/>
+                  <sheetData>
+                    <row r="1"><c r="A1" t="inlineStr"><is><t>{{Header}}</t></is></c></row>
+                    <row r="2"><c r="A2" t="inlineStr"><is><t>{{Items.Name}}</t></is></c></row>
+                  </sheetData>
+                </worksheet>
+                """);
+
+        string dirtyHeader = "Report\0Title\u000B\u001F\nLine2";
+        string dirtyRow = "Item\u0001Alpha\u000C\tTab";
+        string dirtyPatch = "Patched\u0002Value";
+
+        byte[] outBytes = SheetTemplate.Render(templateBytes, new
+        {
+            Header = dirtyHeader,
+            Items = new[] { new { Name = dirtyRow } }
+        })
+        .SetCell("B1", dirtyPatch)
+        .ToExcelBytes();
+
+        XlsxPackage pkg = XlsxPackage.Load(outBytes);
+        WorkbookStructure wb = WorkbookStructure.Load(pkg);
+        XDocument doc = pkg.LoadPartXml(wb.GetWorksheet().PartPath)!;
+        XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(doc.Root!);
+
+        Assert.Equal("ReportTitle\nLine2", GetCellStringValue(doc, ns, "A1", wb.SharedStrings));
+        Assert.Equal("ItemAlpha\tTab", GetCellStringValue(doc, ns, "A2", wb.SharedStrings));
+        Assert.Equal("PatchedValue", GetCellStringValue(doc, ns, "B1", wb.SharedStrings));
+    }
+
+    [Fact]
+    public void AutoFitRows_ReadsWideColumnSpansBeyondColumn512()
+    {
+        // Wide template <col min="1" max="16384" width="60"/> with wrapped text placed at column 600
+        byte[] templateBytes = BuildMinimalWorkbook(
+            sheetXml: """
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <dimension ref="A1:A1"/>
+                  <cols><col min="1" max="16384" width="60" customWidth="1"/></cols>
+                  <sheetData>
+                    <row r="1"><c r="A1"><v>1</v></c></row>
+                  </sheetData>
+                </worksheet>
+                """);
+
+        // 40-char string fits on 1 line inside width=60 (height ~18.5pt), whereas width=8.43 fallback would wrap to 7+ lines (>100pt!)
+        byte[] outBytes = SheetTemplate.Render(templateBytes, new { })
+            .SetCell(2, 600, "Forty character line that fits in 60ch!!", new CellStyle { WrapText = true })
+            .AutoFitRows(shrinkToFit: true)
+            .ToExcelBytes();
+
+        XlsxPackage pkg = XlsxPackage.Load(outBytes);
+        WorkbookStructure wb = WorkbookStructure.Load(pkg);
+        XDocument doc = pkg.LoadPartXml(wb.GetWorksheet().PartPath)!;
+        XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(doc.Root!);
+
+        double row2Height = GetRowHeight(doc, ns, 2);
+        Assert.True(row2Height <= 25.0, $"Expected 1-line height <= 25pt for width=60 at col 600, got {row2Height}");
+    }
+
+    [Fact]
+    public void ReplaceText_SkipsOverwrittenXmlCell_AndRepeatedFlushAfterMutationWorks()
+    {
+        byte[] templateBytes = BuildMinimalWorkbook(
+            sheetXml: """
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <dimension ref="A1:B1"/>
+                  <sheetData>
+                    <row r="1">
+                      <c r="A1" t="inlineStr"><is><t>Token XXX</t></is></c>
+                      <c r="B1" t="inlineStr"><is><t>Keep XXX</t></is></c>
+                    </row>
+                  </sheetData>
+                </worksheet>
+                """);
+
+        RenderedWorkbook wb = SheetTemplate.Render(templateBytes, new { });
+        wb.SetCell("A1", "Overwritten Clean");
+        wb.ReplaceText("XXX", "REPLACED");
+
+        byte[] firstBytes = wb.ToExcelBytes();
+        wb.SetCell("C1", "Added After First Flush");
+        byte[] secondBytes = wb.ToExcelBytes();
+
+        XlsxPackage pkg1 = XlsxPackage.Load(firstBytes);
+        WorkbookStructure wb1 = WorkbookStructure.Load(pkg1);
+        XDocument doc1 = pkg1.LoadPartXml(wb1.GetWorksheet().PartPath)!;
+        XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(doc1.Root!);
+        Assert.Equal("Overwritten Clean", GetCellStringValue(doc1, ns, "A1", wb1.SharedStrings));
+        Assert.Equal("Keep REPLACED", GetCellStringValue(doc1, ns, "B1", wb1.SharedStrings));
+        Assert.Null(FindCell(doc1, ns, "C1"));
+
+        XlsxPackage pkg2 = XlsxPackage.Load(secondBytes);
+        WorkbookStructure wb2 = WorkbookStructure.Load(pkg2);
+        XDocument doc2 = pkg2.LoadPartXml(wb2.GetWorksheet().PartPath)!;
+        Assert.Equal("Added After First Flush", GetCellStringValue(doc2, ns, "C1", wb2.SharedStrings));
+    }
+
+    [Fact]
+    public void DataBinder_CompiledExpressionGetters_WorkOnStructsShadowedPropertiesAnd32Threads()
+    {
+        byte[] templateBytes = BuildMinimalWorkbook(
+            sheetXml: """
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <dimension ref="A1:C2"/>
+                  <sheetData>
+                    <row r="1">
+                      <c r="A1" t="inlineStr"><is><t>{{Meta.Label}}</t></is></c>
+                      <c r="B1" t="inlineStr"><is><t>{{Shadow.Value}}</t></is></c>
+                      <c r="C1" t="inlineStr"><is><t>{{Tag.Code}}</t></is></c>
+                    </row>
+                    <row r="2">
+                      <c r="A2" t="inlineStr"><is><t>{{Items.Id}}</t></is></c>
+                      <c r="B2" t="inlineStr"><is><t>{{Items.Score}}</t></is></c>
+                      <c r="C2" t="inlineStr"><is><t>{{Items.Label}}</t></is></c>
+                    </row>
+                  </sheetData>
+                </worksheet>
+                """);
+
+        CompiledSheetTemplate blueprint = SheetTemplate.Compile(templateBytes);
+        Parallel.For(0, 32, new ParallelOptions { MaxDegreeOfParallelism = 32 }, worker =>
+        {
+            var model = new
+            {
+                Meta = new StructMeta($"Worker-{worker}", worker),
+                Shadow = new DerivedShadowed { Value = $"Derived-{worker}" },
+                Tag = new RecordStructTag($"T{worker:D2}"),
+                Items = new StructItem[]
+                {
+                    new(worker + 1, 99.5m, "Alpha"),
+                    new(worker + 2, 88.25m, "Beta")
+                }
+            };
+
+            byte[] xlsxBytes = blueprint.Render(model).ToExcelBytes();
+            XlsxPackage pkg = XlsxPackage.Load(xlsxBytes);
+            WorkbookStructure wb = WorkbookStructure.Load(pkg);
+            XDocument doc = pkg.LoadPartXml(wb.GetWorksheet().PartPath)!;
+            XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(doc.Root!);
+
+            Assert.Equal($"Worker-{worker}", GetCellStringValue(doc, ns, "A1", wb.SharedStrings));
+            Assert.Equal($"Derived-{worker}", GetCellStringValue(doc, ns, "B1", wb.SharedStrings));
+            Assert.Equal($"T{worker:D2}", GetCellStringValue(doc, ns, "C1", wb.SharedStrings));
+            Assert.Equal((worker + 1).ToString(CultureInfo.InvariantCulture), GetCellRawValue(doc, ns, "A2"));
+            Assert.Equal("88.25", GetCellRawValue(doc, ns, "B3"));
+        });
+    }
+
+    private static byte[] BuildMinimalWorkbook(string sheetXml)
+    {
+        using MemoryStream ms = new();
+        using (ZipArchive zip = new(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            WriteZipEntry(zip, "[Content_Types].xml", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                  <Default Extension="xml" ContentType="application/xml"/>
+                  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+                  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                </Types>
+                """);
+            WriteZipEntry(zip, "_rels/.rels", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+                </Relationships>
+                """);
+            WriteZipEntry(zip, "xl/workbook.xml", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                  <sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>
+                </workbook>
+                """);
+            WriteZipEntry(zip, "xl/_rels/workbook.xml.rels", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+                </Relationships>
+                """);
+            WriteZipEntry(zip, "xl/worksheets/sheet1.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" + sheetXml);
+        }
+
+        return ms.ToArray();
+    }
+
+    private static void WriteZipEntry(ZipArchive zip, string path, string content)
+    {
+        ZipArchiveEntry entry = zip.CreateEntry(path, CompressionLevel.Fastest);
+        using StreamWriter writer = new(entry.Open(), new System.Text.UTF8Encoding(false));
+        writer.Write(content);
+    }
+
+    private readonly struct StructMeta(string label, int index)
+    {
+        public string Label { get; } = label;
+        public int Index { get; } = index;
+    }
+
+    private readonly record struct RecordStructTag(string Code);
+
+    private readonly record struct StructItem(int Id, decimal Score, string Label);
+
+    private class BaseShadowed
+    {
+        public object Value { get; set; } = "Base";
+    }
+
+    private sealed class DerivedShadowed : BaseShadowed
+    {
+        public new string Value { get; set; } = "Derived";
+    }
+
     private static int GetCellStyleIndex(XDocument doc, XNamespace ns, string cellRef)
     {
         XElement? cell = FindCell(doc, ns, cellRef);
