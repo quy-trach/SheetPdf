@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Collections.Concurrent;
+using System.Linq.Expressions;
 using System.Reflection;
 
 namespace SheetPdf.Template;
@@ -9,7 +10,9 @@ namespace SheetPdf.Template;
 /// </summary>
 internal static class DataBinder
 {
-    private static readonly ConcurrentDictionary<Type, Dictionary<string, PropertyInfo>> PropertyCache = new();
+    private readonly record struct CachedPropertyAccessor(Type DeclaredType, Func<object, object?> Getter);
+
+    private static readonly ConcurrentDictionary<Type, Dictionary<string, CachedPropertyAccessor>> PropertyCache = new();
     private static readonly ConcurrentDictionary<Type, bool> GenericReadOnlyDictCache = new();
 
     public static bool TryResolvePath(object? rootModel, string path, out object? value)
@@ -18,6 +21,18 @@ internal static class DataBinder
         if (rootModel is null || string.IsNullOrWhiteSpace(path))
         {
             return false;
+        }
+
+        // Fast path for single-segment property paths (most common in repeating rows, avoids span-to-string allocations)
+        if (!path.Contains('.', StringComparison.Ordinal))
+        {
+            string trimmed = char.IsWhiteSpace(path[0]) || char.IsWhiteSpace(path[^1]) ? path.Trim() : path;
+            if (trimmed.Length == 0)
+            {
+                return false;
+            }
+
+            return TryGetMember(rootModel, trimmed, out value);
         }
 
         object? current = rootModel;
@@ -238,11 +253,11 @@ internal static class DataBinder
             return ok;
         }
 
-        Dictionary<string, PropertyInfo> map = PropertyCache.GetOrAdd(type, BuildPropertyMap);
-        if (map.TryGetValue(memberName, out PropertyInfo? prop))
+        Dictionary<string, CachedPropertyAccessor> map = PropertyCache.GetOrAdd(type, BuildPropertyMap);
+        if (map.TryGetValue(memberName, out CachedPropertyAccessor accessor))
         {
-            declaredType = prop.PropertyType;
-            value = prop.GetValue(target);
+            declaredType = accessor.DeclaredType;
+            value = accessor.Getter(target);
             return true;
         }
 
@@ -250,21 +265,41 @@ internal static class DataBinder
         return false;
     }
 
-    private static Dictionary<string, PropertyInfo> BuildPropertyMap(Type type)
+    private static Dictionary<string, CachedPropertyAccessor> BuildPropertyMap(Type type)
     {
         PropertyInfo[] props = type.GetProperties(BindingFlags.Instance | BindingFlags.Public);
 
         // Two-pass insert: exact case wins when a type has case-colliding properties, while lookup stays OrdinalIgnoreCase
-        Dictionary<string, PropertyInfo> map = new(props.Length, StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, CachedPropertyAccessor> map = new(props.Length, StringComparer.OrdinalIgnoreCase);
         foreach (PropertyInfo prop in props)
         {
             if (prop.GetIndexParameters().Length == 0 && prop.CanRead)
             {
-                map.TryAdd(prop.Name, prop);
+                map.TryAdd(prop.Name, new CachedPropertyAccessor(prop.PropertyType, CompileGetter(type, prop)));
             }
         }
 
         return map;
+    }
+
+    private static Func<object, object?> CompileGetter(Type declaringOrDerivedType, PropertyInfo prop)
+    {
+        try
+        {
+            ParameterExpression targetParam = Expression.Parameter(typeof(object), "target");
+            UnaryExpression typedTarget = declaringOrDerivedType.IsValueType
+                ? Expression.Unbox(targetParam, declaringOrDerivedType)
+                : Expression.Convert(targetParam, declaringOrDerivedType);
+            MemberExpression propAccess = Expression.Property(typedTarget, prop);
+            Expression boxed = prop.PropertyType.IsValueType
+                ? Expression.Convert(propAccess, typeof(object))
+                : propAccess;
+            return Expression.Lambda<Func<object, object?>>(boxed, targetParam).Compile();
+        }
+        catch
+        {
+            return prop.GetValue;
+        }
     }
 
     private static bool IsGenericReadOnlyDictionary(Type type) =>

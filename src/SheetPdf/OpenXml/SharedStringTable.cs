@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Xml;
 using System.Xml.Linq;
 
 namespace SheetPdf.OpenXml;
@@ -285,7 +286,58 @@ internal sealed class SharedStringTable
             return;
         }
 
-        package.SetPartXml(partPath, ToXDocument());
+        string nsUri = _spreadsheetNamespace.NamespaceName;
+        string countStr = _items.Count.ToString(CultureInfo.InvariantCulture);
+
+        using MemoryStream ms = new(Math.Max(1024, _items.Count * 32));
+        XmlWriterSettings settings = new()
+        {
+            Encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+            Indent = false,
+            OmitXmlDeclaration = false,
+            CloseOutput = false
+        };
+
+        using (XmlWriter writer = XmlWriter.Create(ms, settings))
+        {
+            writer.WriteStartDocument(standalone: true);
+            writer.WriteStartElement("sst", nsUri);
+            writer.WriteAttributeString("count", countStr);
+            writer.WriteAttributeString("uniqueCount", countStr);
+
+            for (int i = 0; i < _items.Count; i++)
+            {
+                SharedStringItem item = _items[i];
+                writer.WriteStartElement("si", nsUri);
+                if (!item.IsRichText)
+                {
+                    WriteTextElement(writer, nsUri, item.LogicalText);
+                }
+                else
+                {
+                    IReadOnlyList<RichTextRun> runs = item.Runs;
+                    for (int r = 0; r < runs.Count; r++)
+                    {
+                        RichTextRun run = runs[r];
+                        writer.WriteStartElement("r", nsUri);
+                        if (run.RunProperties is not null)
+                        {
+                            run.RunProperties.WriteTo(writer);
+                        }
+
+                        WriteTextElement(writer, nsUri, run.Text);
+                        writer.WriteEndElement();
+                    }
+                }
+
+                writer.WriteEndElement();
+            }
+
+            writer.WriteEndElement();
+            writer.WriteEndDocument();
+        }
+
+        package.SetPartBytes(partPath, ms.ToArray());
 
         if (!partAlreadyExists)
         {
@@ -295,5 +347,21 @@ internal sealed class SharedStringTable
             package.EnsureContentTypeOverride(partPath, SharedStringsContentType);
             _ = package.EnsureRelationship(ownerWorkbook, relType, partPath);
         }
+    }
+
+    private static void WriteTextElement(XmlWriter writer, string nsUri, string text)
+    {
+        writer.WriteStartElement("t", nsUri);
+        if (SharedStringItem.NeedsPreserveSpace(text))
+        {
+            writer.WriteAttributeString("xml", "space", null, "preserve");
+        }
+
+        if (text.Length > 0)
+        {
+            writer.WriteString(text);
+        }
+
+        writer.WriteEndElement();
     }
 }
