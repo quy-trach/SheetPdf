@@ -154,7 +154,7 @@ public sealed class FormattersAndImportTests
         };
 
         // Zero custom TemplateOptions needed: built-in vi_words is registered out-of-the-box
-        string outPath = Path.Combine(GetRepoRoot(), "artifacts", "visual-check", "step1_4_invoice_v010_complete.xlsx");
+        string outPath = TestPaths.GetVisualCheckPath(GetRepoRoot(), "step1_4_invoice_v010_complete.xlsx");
         SheetTemplate.Render(GetGoldenPath("01_invoice_vat.xlsx"), model).ToExcel(outPath);
 
         WorkbookStructure wb = WorkbookStructure.Load(XlsxPackage.Load(outPath));

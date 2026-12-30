@@ -83,11 +83,12 @@ internal static class MultiRowBlockRepeater
 
         bool sharedFormulasExpanded = false;
         XName rowName = ns + "row";
+        int scanStartRowIndex = 0;
 
         while (true)
         {
             List<XElement> rows = sheetData.Elements(rowName).ToList();
-            if (!TryFindFirstBlock(rows, ns, sharedStrings, out BlockSpec spec))
+            if (!TryFindFirstBlock(rows, scanStartRowIndex, ns, sharedStrings, out BlockSpec spec))
             {
                 break;
             }
@@ -106,7 +107,8 @@ internal static class MultiRowBlockRepeater
                     processedRows.Add(rows[r]);
                 }
 
-                break;
+                scanStartRowIndex = spec.CloseRowListIndex + 1;
+                continue;
             }
 
             // Collect body row templates and intra-block merged cells
@@ -290,19 +292,35 @@ internal static class MultiRowBlockRepeater
             // Shift existing <rowBreaks> below CloseRowNumber and merge generated per-item page breaks
             UpdateRowBreaks(root, ns, spec.CloseRowNumber, netDelta, generatedPageBreaks);
 
+            // Shift downstream <autoFilter>, <conditionalFormatting>, <dataValidations>, <hyperlinks>, and <drawing> anchors
+            if (netDelta != 0)
+            {
+                TableRowRepeater.UpdateAuxiliaryWorksheetRanges(
+                    package,
+                    sheet.PartPath,
+                    root,
+                    ns,
+                    spec.CloseRowNumber,
+                    items.Count,
+                    options.EmptyCollectionBehavior,
+                    netDelta,
+                    shiftRowBreaks: false);
+                TableRowRepeater.ShiftWorksheetDrawings(package, sheet.PartPath, root, spec.CloseRowNumber, netDelta);
+            }
+
             // Recompute <dimension> from actual sheetData bounds
             UpdateDimensionFromSheetData(root, sheetData, ns);
 
-            operations.Add(new RowShiftOperation(sheet.Name, spec.CloseRowNumber, items.Count, netDelta));
+            operations.Add(new RowShiftOperation(sheet.Name, spec.CloseRowNumber, items.Count, netDelta, IsBlockShift: true));
             sheetModified = true;
         }
 
-        _ = package;
         return operations;
     }
 
     private static bool TryFindFirstBlock(
         List<XElement> rows,
+        int startRowIndex,
         XNamespace ns,
         SharedStringTable sharedStrings,
         out BlockSpec spec)
@@ -313,7 +331,7 @@ internal static class MultiRowBlockRepeater
         string? collectionPath = null;
         bool pageBreak = false;
 
-        for (int i = 0; i < rows.Count; i++)
+        for (int i = startRowIndex; i < rows.Count; i++)
         {
             XElement rowEl = rows[i];
             int rowNum = ParseRowNumber(rowEl, i + 1);
@@ -478,13 +496,13 @@ internal static class MultiRowBlockRepeater
         while (scanIdx < blockRows.Count)
         {
             XElement candidateRow = blockRows[scanIdx];
-            if (!TryDetectInnerTableRow(candidateRow, ns, itemModel, options, sharedStrings, out string? innerCollection, out List<object?>? innerItems))
+            if (!TryDetectInnerTableRow(candidateRow, ns, itemModel, options, sharedStrings, out string? innerCollection, out List<object?>? innerItems, out bool skipKeepPlaceholder))
             {
                 scanIdx++;
                 continue;
             }
 
-            if (innerCollection is null || innerItems is null)
+            if (skipKeepPlaceholder || innerCollection is null || innerItems is null)
             {
                 scanIdx++;
                 continue;
@@ -620,10 +638,12 @@ internal static class MultiRowBlockRepeater
         TemplateOptions options,
         SharedStringTable sharedStrings,
         out string? collectionName,
-        out List<object?>? items)
+        out List<object?>? items,
+        out bool skipKeepPlaceholder)
     {
         collectionName = null;
         items = null;
+        skipKeepPlaceholder = false;
 
         foreach (XElement cellEl in rowEl.Elements(ns + "c"))
         {
@@ -642,11 +662,30 @@ internal static class MultiRowBlockRepeater
 
                 int dot = token.Path.IndexOf('.', StringComparison.Ordinal);
                 string candidateRoot = token.Path[..dot].Trim();
-                if (DataBinder.TryResolveRepeatingCollection(itemModel, candidateRoot, out List<object?> resolved, out _))
+                if (DataBinder.TryResolveRepeatingCollection(itemModel, candidateRoot, out List<object?> resolved, out bool memberFound))
                 {
                     collectionName = candidateRoot;
                     items = resolved;
                     return true;
+                }
+
+                if (!memberFound)
+                {
+                    collectionName = candidateRoot;
+                    switch (options.MissingPropertyBehavior)
+                    {
+                        case MissingPropertyBehavior.Throw:
+                            throw new TemplateBindingException(
+                                $"Placeholder '{token.RawToken}' could not resolve inner repeating collection '{candidateRoot}'.");
+
+                        case MissingPropertyBehavior.KeepPlaceholder:
+                            skipKeepPlaceholder = true;
+                            return true;
+
+                        default:
+                            items = [];
+                            return true;
+                    }
                 }
             }
         }

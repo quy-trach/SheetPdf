@@ -12,7 +12,8 @@ internal readonly record struct RowShiftOperation(
     string SheetName,
     int TemplateRow,
     int ItemCount,
-    int Delta);
+    int Delta,
+    bool IsBlockShift = false);
 
 /// <summary>
 /// Expands repeating table rows (<c>{{Items.Field}}</c> / <c>{{Items.$index}}</c>) inside an OpenXML worksheet
@@ -259,13 +260,21 @@ internal static class TableRowRepeater
                     string updatedFormula = origFormula;
                     foreach (RowShiftOperation op in externalOps)
                     {
-                        updatedFormula = FormulaShifter.ShiftWorksheetFormula(
-                            updatedFormula,
-                            op.SheetName,
-                            isTargetSheet: false,
-                            op.TemplateRow,
-                            op.ItemCount,
-                            emptyBehavior);
+                        updatedFormula = op.IsBlockShift
+                            ? FormulaShifter.ShiftRowsInRange(
+                                updatedFormula,
+                                op.SheetName,
+                                op.TemplateRow + 1,
+                                CellAddress.MaxRow,
+                                op.Delta,
+                                isCurrentSheet: false)
+                            : FormulaShifter.ShiftWorksheetFormula(
+                                updatedFormula,
+                                op.SheetName,
+                                isTargetSheet: false,
+                                op.TemplateRow,
+                                op.ItemCount,
+                                emptyBehavior);
                     }
 
                     if (!string.Equals(updatedFormula, origFormula, StringComparison.Ordinal))
@@ -1089,7 +1098,7 @@ internal static class TableRowRepeater
         dimEl.SetAttributeValue("ref", updated.ToString());
     }
 
-    private static void UpdateAuxiliaryWorksheetRanges(
+    internal static void UpdateAuxiliaryWorksheetRanges(
         XlsxPackage package,
         string sheetPartPath,
         XElement worksheetRoot,
@@ -1097,7 +1106,8 @@ internal static class TableRowRepeater
         int templateRow,
         int itemCount,
         EmptyCollectionBehavior emptyBehavior,
-        int delta)
+        int delta,
+        bool shiftRowBreaks = true)
     {
         if (delta == 0 && !(itemCount == 0 && emptyBehavior == EmptyCollectionBehavior.RemoveRow))
         {
@@ -1149,7 +1159,7 @@ internal static class TableRowRepeater
         }
 
         // 3b. <rowBreaks><brk id="..." .../></rowBreaks>
-        XElement? rowBreaksEl = worksheetRoot.Element(ns + "rowBreaks");
+        XElement? rowBreaksEl = shiftRowBreaks ? worksheetRoot.Element(ns + "rowBreaks") : null;
         if (rowBreaksEl is not null && delta != 0)
         {
             List<XElement> shiftedBreaks = [];
@@ -1368,7 +1378,7 @@ internal static class TableRowRepeater
         return !string.Equals(updatedToken, token, StringComparison.Ordinal);
     }
 
-    private static void ShiftWorksheetDrawings(
+    internal static void ShiftWorksheetDrawings(
         XlsxPackage package,
         string sheetPartPath,
         XElement worksheetRoot,
