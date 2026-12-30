@@ -500,7 +500,10 @@ internal sealed class ExcelWorksheetPdfRenderer
             int stepEndIdx = keepBlockTogether ? blockEndIdx : blockStartIdx;
             double stepHeight = keepBlockTogether ? blockHeight : rowHeights[visibleRows[blockStartIdx]];
 
-            if (currentBody.Count > 0 && currentHeight + stepHeight > maxPageHeightUnscaled + epsilon)
+            bool manualPageBreak = currentBody.Count > 0 &&
+                model.HasHorizontalPageBreakBetween(currentBody[^1], visibleRows[blockStartIdx]);
+
+            if (currentBody.Count > 0 && (manualPageBreak || currentHeight + stepHeight > maxPageHeightUnscaled + epsilon))
             {
                 pages.Add(new PageSlice(currentRepeated, currentBody));
                 currentBody = [];

@@ -384,6 +384,27 @@ public sealed class RenderedWorkbook
     }
 
     /// <summary>
+    /// Inserts a manual horizontal page break immediately after 1-based row <paramref name="afterRow"/> on the first worksheet
+    /// so row <c>afterRow + 1</c> starts at the top of a new page in both Excel Print Preview and PDF export.
+    /// </summary>
+    /// <param name="afterRow">1-based row index after which the page breaks (<c>1..1048576</c>).</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook AddHorizontalPageBreak(int afterRow) =>
+        AddHorizontalPageBreak(_workbook.GetWorksheet(), afterRow);
+
+    /// <summary>
+    /// Inserts a manual horizontal page break immediately after 1-based row <paramref name="afterRow"/> on <paramref name="sheetName"/>.
+    /// </summary>
+    /// <param name="sheetName">Target worksheet name (case-insensitive).</param>
+    /// <param name="afterRow">1-based row index after which the page breaks (<c>1..1048576</c>).</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook AddHorizontalPageBreak(string sheetName, int afterRow)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sheetName);
+        return AddHorizontalPageBreak(_workbook.GetWorksheet(sheetName), afterRow);
+    }
+
+    /// <summary>
     /// Automatically computes and applies optimal column widths across all populated columns on the first worksheet,
     /// accounting for formatted numbers, dates, bold fonts, CJK wide characters, and horizontally merged cells.
     /// </summary>
@@ -549,6 +570,27 @@ public sealed class RenderedWorkbook
         {
             XDocument sheetDoc = GetOrLoadSheetDoc(sheet);
             HashSet<XElement> processedTableRows = new(ReferenceEqualityComparer.Instance);
+
+            List<RowShiftOperation> blockOps = MultiRowBlockRepeater.ExpandWorksheetBlocks(
+                _package,
+                sheet,
+                sheetDoc,
+                data,
+                _options,
+                _workbook.SharedStrings,
+                _workbook.Styles,
+                _styleComposer,
+                processedTableRows,
+                out bool blocksModified);
+
+            if (blocksModified)
+            {
+                _dirtySheetParts.Add(sheet.PartPath);
+                _valuesModified = true;
+                _needsFlush = true;
+                allShiftOps.AddRange(blockOps);
+            }
+
             List<RowShiftOperation> sheetOps = TableRowRepeater.ExpandWorksheetTables(
                 _package,
                 sheet,
@@ -669,6 +711,20 @@ public sealed class RenderedWorkbook
 
         WorksheetPatchBuffer patchBuffer = GetOrCreatePatchBuffer(sheet.PartPath);
         patchBuffer.SetRowHeight(row, heightPoints);
+        _dirtySheetParts.Add(sheet.PartPath);
+        _needsFlush = true;
+        return this;
+    }
+
+    private RenderedWorkbook AddHorizontalPageBreak(WorksheetDescriptor sheet, int afterRow)
+    {
+        if (afterRow < 1 || afterRow > CellAddress.MaxRow)
+        {
+            throw new ArgumentOutOfRangeException(nameof(afterRow), afterRow, "Excel row must be between 1 and 1,048,576.");
+        }
+
+        WorksheetPatchBuffer patchBuffer = GetOrCreatePatchBuffer(sheet.PartPath);
+        patchBuffer.AddHorizontalPageBreak(afterRow);
         _dirtySheetParts.Add(sheet.PartPath);
         _needsFlush = true;
         return this;

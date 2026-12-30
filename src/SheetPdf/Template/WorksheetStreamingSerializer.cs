@@ -23,6 +23,23 @@ internal static class WorksheetStreamingSerializer
         "cols"
     };
 
+    private static readonly HashSet<string> ElementsAfterRowBreaks = new(StringComparer.Ordinal)
+    {
+        "colBreaks",
+        "customProperties",
+        "cellWatches",
+        "ignoredErrors",
+        "smartTags",
+        "drawing",
+        "drawingHF",
+        "picture",
+        "oleObjects",
+        "controls",
+        "webPublishItems",
+        "tableParts",
+        "extLst"
+    };
+
     public static byte[] Serialize(
         XDocument sheetDoc,
         WorksheetPatchBuffer? patchBuffer,
@@ -42,6 +59,11 @@ internal static class WorksheetStreamingSerializer
         // Build merged <cols> element once if any column widths were set/auto-fitted
         XElement? updatedCols = (patchBuffer is not null && patchBuffer.ColumnWidths.Count > 0)
             ? BuildMergedColsElement(root.Element(ns + "cols"), ns, patchBuffer.ColumnWidths)
+            : null;
+
+        // Build merged <rowBreaks> element once if any horizontal page breaks were added
+        XElement? updatedRowBreaks = (patchBuffer is not null && patchBuffer.HorizontalPageBreaks.Count > 0)
+            ? BuildMergedRowBreaksElement(root.Element(ns + "rowBreaks"), ns, patchBuffer.HorizontalPageBreaks)
             : null;
 
         int estimatedBytes = EstimateBufferSize(patchBuffer);
@@ -99,6 +121,7 @@ internal static class WorksheetStreamingSerializer
             bool wroteDimension = false;
             bool wroteCols = false;
             bool wroteSheetData = false;
+            bool wroteRowBreaks = false;
             XElement? existingSheetData = root.Element(ns + "sheetData");
 
             foreach (XElement child in root.Elements())
@@ -191,6 +214,27 @@ internal static class WorksheetStreamingSerializer
                     wroteSheetData = true;
                 }
 
+                if (string.Equals(local, "rowBreaks", StringComparison.Ordinal))
+                {
+                    if (updatedRowBreaks is not null)
+                    {
+                        updatedRowBreaks.WriteTo(writer);
+                    }
+                    else
+                    {
+                        child.WriteTo(writer);
+                    }
+
+                    wroteRowBreaks = true;
+                    continue;
+                }
+
+                if (updatedRowBreaks is not null && !wroteRowBreaks && wroteSheetData && ElementsAfterRowBreaks.Contains(local))
+                {
+                    updatedRowBreaks.WriteTo(writer);
+                    wroteRowBreaks = true;
+                }
+
                 child.WriteTo(writer);
             }
 
@@ -219,6 +263,11 @@ internal static class WorksheetStreamingSerializer
                     styles,
                     styleComposer,
                     clearStaleFormulaCaches);
+            }
+
+            if (updatedRowBreaks is not null && !wroteRowBreaks)
+            {
+                updatedRowBreaks.WriteTo(writer);
             }
 
             writer.WriteEndElement();
@@ -907,6 +956,60 @@ internal static class WorksheetStreamingSerializer
         }
 
         return colsEl;
+    }
+
+    private static XElement BuildMergedRowBreaksElement(
+        XElement? existingRowBreaksEl,
+        XNamespace ns,
+        SortedSet<int> addedBreaks)
+    {
+        SortedDictionary<int, XElement> breaksByRow = [];
+        if (existingRowBreaksEl is not null)
+        {
+            foreach (XElement brk in existingRowBreaksEl.Elements(ns + "brk"))
+            {
+                if (int.TryParse(brk.Attribute("id")?.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) &&
+                    id >= 1)
+                {
+                    breaksByRow[id] = new XElement(brk);
+                }
+            }
+        }
+
+        foreach (int afterRow in addedBreaks)
+        {
+            if (!breaksByRow.ContainsKey(afterRow))
+            {
+                breaksByRow[afterRow] = new XElement(
+                    ns + "brk",
+                    new XAttribute("id", afterRow.ToString(CultureInfo.InvariantCulture)),
+                    new XAttribute("max", "16383"),
+                    new XAttribute("man", "1"));
+            }
+        }
+
+        int manualCount = 0;
+        foreach (XElement brk in breaksByRow.Values)
+        {
+            string? man = brk.Attribute("man")?.Value;
+            if (string.Equals(man, "1", StringComparison.Ordinal) ||
+                string.Equals(man, "true", StringComparison.OrdinalIgnoreCase))
+            {
+                manualCount++;
+            }
+        }
+
+        XElement rowBreaksEl = new(
+            ns + "rowBreaks",
+            new XAttribute("count", breaksByRow.Count.ToString(CultureInfo.InvariantCulture)),
+            new XAttribute("manualBreakCount", manualCount.ToString(CultureInfo.InvariantCulture)));
+
+        foreach (XElement brk in breaksByRow.Values)
+        {
+            rowBreaksEl.Add(brk);
+        }
+
+        return rowBreaksEl;
     }
 
     private static int EstimateBufferSize(WorksheetPatchBuffer? patchBuffer)

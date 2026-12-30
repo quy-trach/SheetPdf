@@ -761,7 +761,7 @@ internal static class TableRowRepeater
             : Convert.ToString(value, options.FormatCulture) ?? string.Empty;
     }
 
-    private static void MaterializeSharedFormulas(XElement sheetData, XNamespace ns)
+    internal static void MaterializeSharedFormulas(XElement sheetData, XNamespace ns)
     {
         XName rowName = ns + "row";
         XName cName = ns + "c";
@@ -1145,6 +1145,49 @@ internal static class TableRowRepeater
             else
             {
                 dvsEl.SetAttributeValue("count", remainingDv.ToString(CultureInfo.InvariantCulture));
+            }
+        }
+
+        // 3b. <rowBreaks><brk id="..." .../></rowBreaks>
+        XElement? rowBreaksEl = worksheetRoot.Element(ns + "rowBreaks");
+        if (rowBreaksEl is not null && delta != 0)
+        {
+            List<XElement> shiftedBreaks = [];
+            int manualCount = 0;
+            foreach (XElement brkEl in rowBreaksEl.Elements(ns + "brk"))
+            {
+                string? idVal = brkEl.Attribute("id")?.Value;
+                if (!int.TryParse(idVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) || id < 1)
+                {
+                    continue;
+                }
+
+                int newId = id >= templateRow ? id + delta : id;
+                if (newId < 1)
+                {
+                    continue;
+                }
+
+                brkEl.SetAttributeValue("id", newId.ToString(CultureInfo.InvariantCulture));
+                shiftedBreaks.Add(brkEl);
+
+                string? man = brkEl.Attribute("man")?.Value;
+                if (string.Equals(man, "1", StringComparison.Ordinal) ||
+                    string.Equals(man, "true", StringComparison.OrdinalIgnoreCase))
+                {
+                    manualCount++;
+                }
+            }
+
+            if (shiftedBreaks.Count == 0)
+            {
+                rowBreaksEl.Remove();
+            }
+            else
+            {
+                rowBreaksEl.ReplaceNodes(shiftedBreaks);
+                rowBreaksEl.SetAttributeValue("count", shiftedBreaks.Count.ToString(CultureInfo.InvariantCulture));
+                rowBreaksEl.SetAttributeValue("manualBreakCount", manualCount.ToString(CultureInfo.InvariantCulture));
             }
         }
 

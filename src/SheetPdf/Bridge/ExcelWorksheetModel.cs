@@ -63,6 +63,7 @@ internal sealed class ExcelWorksheetModel
     private readonly Dictionary<CellAddress, CellRange> _mergeByTopLeft;
     private readonly Dictionary<CellAddress, CellAddress> _coveredByMerge;
     private readonly List<ExcelDrawingImage> _images;
+    private readonly HashSet<int> _horizontalPageBreaks;
     private readonly double _defaultColWidthPt;
     private readonly double _defaultRowHeightPt;
 
@@ -82,6 +83,7 @@ internal sealed class ExcelWorksheetModel
         Dictionary<CellAddress, CellRange> mergeByTopLeft,
         Dictionary<CellAddress, CellAddress> coveredByMerge,
         List<ExcelDrawingImage> images,
+        HashSet<int> horizontalPageBreaks,
         int minRow,
         int maxRow,
         int minCol,
@@ -103,6 +105,7 @@ internal sealed class ExcelWorksheetModel
         _mergeByTopLeft = mergeByTopLeft;
         _coveredByMerge = coveredByMerge;
         _images = images;
+        _horizontalPageBreaks = horizontalPageBreaks;
         MinRow = minRow;
         MaxRow = maxRow;
         MinCol = minCol;
@@ -129,6 +132,32 @@ internal sealed class ExcelWorksheetModel
     public IReadOnlyList<CellRange> MergedRanges => _mergedRanges;
 
     public IReadOnlyList<ExcelDrawingImage> Images => _images;
+
+    public IReadOnlySet<int> HorizontalPageBreaks => _horizontalPageBreaks;
+
+    public bool HasHorizontalPageBreakBetween(int previousRow, int nextRow)
+    {
+        if (_horizontalPageBreaks.Count == 0 || nextRow <= previousRow)
+        {
+            return false;
+        }
+
+        if (_horizontalPageBreaks.Contains(previousRow))
+        {
+            return true;
+        }
+
+        // Handle hidden rows between previousRow and nextRow where a break was placed on a hidden row
+        for (int r = previousRow + 1; r < nextRow; r++)
+        {
+            if (_horizontalPageBreaks.Contains(r))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     public bool IsColumnHidden(int col) => _hiddenColumns.Contains(col);
 
@@ -370,6 +399,7 @@ internal sealed class ExcelWorksheetModel
 
         List<ExcelDrawingImage> images = ParseDrawingImages(workbook.Package, worksheet.PartPath, root, ns);
         ExcelPageSetup pageSetup = ParsePageSetup(workbook, worksheet, worksheetIndex, root, ns, workbookDocument);
+        HashSet<int> horizontalPageBreaks = ParseHorizontalPageBreaks(root, ns);
 
         (int minRow, int maxRow, int minCol, int maxCol, bool isEmpty) = ComputeUsedBounds(
             cells,
@@ -394,11 +424,32 @@ internal sealed class ExcelWorksheetModel
             mergeByTopLeft: mergeByTopLeft,
             coveredByMerge: coveredByMerge,
             images: images,
+            horizontalPageBreaks: horizontalPageBreaks,
             minRow: minRow,
             maxRow: maxRow,
             minCol: minCol,
             maxCol: maxCol,
             isEmpty: isEmpty);
+    }
+
+    private static HashSet<int> ParseHorizontalPageBreaks(XElement worksheetRoot, XNamespace ns)
+    {
+        HashSet<int> breaks = [];
+        XElement? rowBreaksEl = worksheetRoot.Element(ns + "rowBreaks");
+        if (rowBreaksEl is null)
+        {
+            return breaks;
+        }
+
+        foreach (XElement brk in rowBreaksEl.Elements(ns + "brk"))
+        {
+            if (TryParseInt(brk.Attribute("id")?.Value, out int afterRow) && afterRow >= 1)
+            {
+                breaks.Add(afterRow);
+            }
+        }
+
+        return breaks;
     }
 
     internal static double ExcelCharWidthToPoints(double excelWidthChars, double mdwPixels = 7.0)

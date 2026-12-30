@@ -60,6 +60,66 @@ internal static class FormulaShifter
         return sb.ToString();
     }
 
+    public static string ShiftRowsInRange(
+        string formula,
+        string targetSheetName,
+        int minRow,
+        int maxRow,
+        int rowDelta)
+    {
+        if (string.IsNullOrEmpty(formula) || rowDelta == 0)
+        {
+            return formula;
+        }
+
+        List<FormulaRefSpan> spans = ScanReferences(formula);
+        if (spans.Count == 0)
+        {
+            return formula;
+        }
+
+        StringBuilder sb = new(formula.Length + 16);
+        int cursor = 0;
+
+        foreach (FormulaRefSpan span in spans)
+        {
+            if (!TargetsSheet(span.SheetPrefix, targetSheetName, isCurrentSheet: true))
+            {
+                continue;
+            }
+
+            sb.Append(formula, cursor, span.RefStartIndex - cursor);
+
+            if (span.IsRange)
+            {
+                CellAddress newStart = (span.Start.Row >= minRow && span.Start.Row <= maxRow)
+                    ? ShiftRowPhysical(span.Start, rowDelta)
+                    : span.Start;
+                CellAddress newEnd = (span.End.Row >= minRow && span.End.Row <= maxRow)
+                    ? ShiftRowPhysical(span.End, rowDelta)
+                    : span.End;
+                sb.Append(newStart.ToString()).Append(':').Append(newEnd.ToString());
+            }
+            else
+            {
+                CellAddress shifted = (span.Start.Row >= minRow && span.Start.Row <= maxRow)
+                    ? ShiftRowPhysical(span.Start, rowDelta)
+                    : span.Start;
+                sb.Append(shifted.ToString());
+            }
+
+            cursor = span.EndIndex;
+        }
+
+        if (cursor == 0)
+        {
+            return formula;
+        }
+
+        sb.Append(formula, cursor, formula.Length - cursor);
+        return sb.ToString();
+    }
+
     public static string ShiftIntraRowFormula(
         string formula,
         string targetSheetName,
