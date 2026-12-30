@@ -3,7 +3,7 @@
 **Status:** Draft v0.1 (Phase 0 Locked)  
 **Target Framework:** `.NET 10` (`net10.0`)  
 **External Dependencies:** `0` (100% Pure C# BCL only)  
-**License:** MIT
+**License:** MPL-2.0 (starting `v1.1.0`; `v1.0.0` was MIT)
 
 ---
 
