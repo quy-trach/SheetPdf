@@ -13,7 +13,11 @@ internal readonly record struct PdfTextRun(PdfFont Font, string Text);
 /// </summary>
 public sealed class FontRegistry
 {
+#if NET9_0_OR_GREATER
     private readonly Lock _sync = new();
+#else
+    private readonly object _sync = new();
+#endif
     private readonly List<PdfFont> _fonts = [];
     private readonly List<string> _fallbackOrder = [];
     private readonly Dictionary<string, List<PdfFont>> _byFamily = new(StringComparer.OrdinalIgnoreCase);

@@ -242,7 +242,9 @@ internal sealed class WorksheetPatchBuffer
 
     public Dictionary<int, double> ColumnWidths { get; } = [];
 
-    public bool HasAnyChanges => HasAnyCellPatches || ColumnWidths.Count > 0 || _maxActiveRow > 0;
+    public SortedSet<int> HorizontalPageBreaks { get; } = [];
+
+    public bool HasAnyChanges => HasAnyCellPatches || ColumnWidths.Count > 0 || HorizontalPageBreaks.Count > 0 || _maxActiveRow > 0;
 
     public RowPatchBuffer? GetRowOrNull(int row) =>
         row >= 1 && row <= _maxActiveRow && row < _rows.Length ? _rows[row] : null;
@@ -308,6 +310,11 @@ internal sealed class WorksheetPatchBuffer
     {
         RowPatchBuffer rowBuf = GetOrCreateRow(row);
         rowBuf.ExplicitHeight = heightPoints;
+    }
+
+    public void AddHorizontalPageBreak(int afterRow)
+    {
+        HorizontalPageBreaks.Add(afterRow);
     }
 
     public bool ReplaceTextInSharedStrings(string oldValue, string newValue, SharedStringTable sharedStrings)
