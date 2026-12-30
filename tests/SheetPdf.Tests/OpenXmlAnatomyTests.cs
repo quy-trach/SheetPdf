@@ -246,7 +246,7 @@ public sealed class OpenXmlAnatomyTests
         XlsxPackage clone = pkg.Clone();
         wb.SharedStrings.SaveToPackage(clone, wb.SharedStringsPartPath);
 
-        string visualOut = Path.Combine(GetRepoRoot(), "artifacts", "visual-check", "step1_1_roundtrip_invoice.xlsx");
+        string visualOut = TestPaths.GetVisualCheckPath(GetRepoRoot(), "step1_1_roundtrip_invoice.xlsx");
         clone.Save(visualOut);
 
         Assert.True(File.Exists(visualOut));
@@ -447,7 +447,7 @@ public sealed class OpenXmlAnatomyTests
                 new XElement(ns + "v", sstIndex.ToString(CultureInfo.InvariantCulture))));
         pkg.SetPartXml("xl/worksheets/sheet1.xml", sheetDoc);
 
-        string outPath = Path.Combine(GetRepoRoot(), "artifacts", "visual-check", "step1_1_newly_registered_sst.xlsx");
+        string outPath = TestPaths.GetVisualCheckPath(GetRepoRoot(), "step1_1_newly_registered_sst.xlsx");
         pkg.Save(outPath);
 
         // Reload and verify Content_Types + workbook.xml.rels + cell text

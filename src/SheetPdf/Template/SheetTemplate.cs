@@ -114,19 +114,21 @@ public sealed class CompiledSheetTemplate
 
 /// <summary>
 /// Represents a rendered workbook instance supporting coordinate overrides (<see cref="SetCell(string, object?)"/>),
-/// text replacements (<see cref="ReplaceText(string, string?)"/>), and binary <c>.xlsx</c> output.
+/// dynamic cell and range styling (<see cref="CellStyle"/>), column/row auto-fitting (<see cref="AutoFitColumns(double, double)"/>),
+/// text replacements (<see cref="ReplaceText(string, string?)"/>), and binary <c>.xlsx</c> / <c>.pdf</c> output.
 /// </summary>
 public sealed class RenderedWorkbook
 {
     private readonly XlsxPackage _package;
     private readonly TemplateOptions _options;
     private readonly WorkbookStructure _workbook;
-    private readonly Dictionary<string, XDocument> _dirtySheetDocs = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<int, int> _derivedDateStyles = [];
+    private readonly Dictionary<string, XDocument> _loadedSheetDocs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _dirtySheetParts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, WorksheetPatchBuffer> _patchBuffers = new(StringComparer.OrdinalIgnoreCase);
     private readonly string _stylesPartPath;
-    private readonly XDocument? _stylesDoc;
-    private bool _stylesDirty;
+    private readonly DynamicStyleComposer _styleComposer;
     private bool _valuesModified;
+    private bool _needsFlush;
 
     internal RenderedWorkbook(XlsxPackage package, TemplateOptions options)
     {
@@ -134,7 +136,8 @@ public sealed class RenderedWorkbook
         _options = options;
         _workbook = WorkbookStructure.Load(package);
         _stylesPartPath = ResolveStylesPartPath();
-        _stylesDoc = _package.LoadPartXml(_stylesPartPath);
+        XDocument? stylesDoc = _package.LoadPartXml(_stylesPartPath);
+        _styleComposer = new DynamicStyleComposer(stylesDoc, _workbook.Styles);
     }
 
     /// <summary>
@@ -144,7 +147,58 @@ public sealed class RenderedWorkbook
     /// <param name="value">Value to write (<see cref="string"/>, numbers, <see cref="DateTime"/>, <see cref="DateOnly"/>, <see cref="bool"/>, or <see langword="null"/>).</param>
     /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
     public RenderedWorkbook SetCell(string cellAddress, object? value) =>
-        SetCell(CellAddress.Parse(cellAddress), _workbook.GetWorksheet(), value);
+        SetCell(CellAddress.Parse(cellAddress), _workbook.GetWorksheet(), value, style: null);
+
+    /// <summary>
+    /// Writes a typed value and optional dynamic <paramref name="style"/> to <paramref name="cellAddress"/> on the first worksheet.
+    /// </summary>
+    /// <param name="cellAddress">Strongly-typed 1-based cell address.</param>
+    /// <param name="value">Value to write.</param>
+    /// <param name="style">Optional dynamic cell formatting merged over the cell's existing template style.</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook SetCell(CellAddress cellAddress, object? value, CellStyle? style = null) =>
+        SetCell(cellAddress, _workbook.GetWorksheet(), value, style);
+
+    /// <summary>
+    /// Applies a dynamic <see cref="CellStyle"/> to <paramref name="cellAddress"/> on the first worksheet without changing its value.
+    /// </summary>
+    /// <param name="cellAddress">A1 cell coordinate (e.g., <c>B2</c>).</param>
+    /// <param name="style">Dynamic cell formatting merged over the cell's existing template style.</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook SetCellStyle(string cellAddress, CellStyle style)
+    {
+        ArgumentNullException.ThrowIfNull(style);
+        CellAddress addr = CellAddress.Parse(cellAddress);
+        return SetRangeStyle(_workbook.GetWorksheet(), addr.Row, addr.Column, addr.Row, addr.Column, style);
+    }
+
+    /// <summary>
+    /// Applies a dynamic <see cref="CellStyle"/> to the 1-based <paramref name="row"/> and <paramref name="column"/> on the first worksheet without changing its value.
+    /// </summary>
+    /// <param name="row">1-based row index.</param>
+    /// <param name="column">1-based column index.</param>
+    /// <param name="style">Dynamic cell formatting merged over the cell's existing template style.</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook SetCellStyle(int row, int column, CellStyle style)
+    {
+        ArgumentNullException.ThrowIfNull(style);
+        return SetRangeStyle(_workbook.GetWorksheet(), row, column, row, column, style);
+    }
+
+    /// <summary>
+    /// Applies a dynamic <see cref="CellStyle"/> to <paramref name="cellAddress"/> on <paramref name="sheetName"/> without changing its value.
+    /// </summary>
+    /// <param name="sheetName">Target worksheet name (case-insensitive).</param>
+    /// <param name="cellAddress">A1 cell coordinate (e.g., <c>B2</c>).</param>
+    /// <param name="style">Dynamic cell formatting merged over the cell's existing template style.</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook SetCellStyle(string sheetName, string cellAddress, CellStyle style)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sheetName);
+        ArgumentNullException.ThrowIfNull(style);
+        CellAddress addr = CellAddress.Parse(cellAddress);
+        return SetRangeStyle(_workbook.GetWorksheet(sheetName), addr.Row, addr.Column, addr.Row, addr.Column, style);
+    }
 
     /// <summary>
     /// Writes a typed value directly to the 1-based <paramref name="row"/> and <paramref name="column"/> on the first worksheet.
@@ -154,7 +208,18 @@ public sealed class RenderedWorkbook
     /// <param name="value">Value to write.</param>
     /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
     public RenderedWorkbook SetCell(int row, int column, object? value) =>
-        SetCell(new CellAddress(row, column), _workbook.GetWorksheet(), value);
+        SetCell(new CellAddress(row, column), _workbook.GetWorksheet(), value, style: null);
+
+    /// <summary>
+    /// Writes a typed value and optional dynamic <paramref name="style"/> to the 1-based <paramref name="row"/> and <paramref name="column"/> on the first worksheet.
+    /// </summary>
+    /// <param name="row">1-based row index.</param>
+    /// <param name="column">1-based column index.</param>
+    /// <param name="value">Value to write.</param>
+    /// <param name="style">Optional dynamic cell formatting merged over the cell's existing template style.</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook SetCell(int row, int column, object? value, CellStyle? style) =>
+        SetCell(new CellAddress(row, column), _workbook.GetWorksheet(), value, style);
 
     /// <summary>
     /// Writes a typed value directly to <paramref name="cellAddress"/> on the specified <paramref name="sheetName"/>.
@@ -166,7 +231,21 @@ public sealed class RenderedWorkbook
     public RenderedWorkbook SetCell(string sheetName, string cellAddress, object? value)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sheetName);
-        return SetCell(CellAddress.Parse(cellAddress), _workbook.GetWorksheet(sheetName), value);
+        return SetCell(CellAddress.Parse(cellAddress), _workbook.GetWorksheet(sheetName), value, style: null);
+    }
+
+    /// <summary>
+    /// Writes a typed value and optional dynamic <paramref name="style"/> to <paramref name="cellAddress"/> on the specified <paramref name="sheetName"/>.
+    /// </summary>
+    /// <param name="sheetName">Target worksheet name (case-insensitive).</param>
+    /// <param name="cellAddress">A1 cell coordinate (e.g., <c>C4</c>).</param>
+    /// <param name="value">Value to write.</param>
+    /// <param name="style">Optional dynamic cell formatting merged over the cell's existing template style.</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook SetCell(string sheetName, string cellAddress, object? value, CellStyle? style)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sheetName);
+        return SetCell(CellAddress.Parse(cellAddress), _workbook.GetWorksheet(sheetName), value, style);
     }
 
     /// <summary>
@@ -180,7 +259,196 @@ public sealed class RenderedWorkbook
     public RenderedWorkbook SetCell(string sheetName, int row, int column, object? value)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sheetName);
-        return SetCell(new CellAddress(row, column), _workbook.GetWorksheet(sheetName), value);
+        return SetCell(new CellAddress(row, column), _workbook.GetWorksheet(sheetName), value, style: null);
+    }
+
+    /// <summary>
+    /// Writes a typed value and optional dynamic <paramref name="style"/> to the 1-based <paramref name="row"/> and <paramref name="column"/> on the specified <paramref name="sheetName"/>.
+    /// </summary>
+    /// <param name="sheetName">Target worksheet name (case-insensitive).</param>
+    /// <param name="row">1-based row index.</param>
+    /// <param name="column">1-based column index.</param>
+    /// <param name="value">Value to write.</param>
+    /// <param name="style">Optional dynamic cell formatting merged over the cell's existing template style.</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook SetCell(string sheetName, int row, int column, object? value, CellStyle? style)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sheetName);
+        return SetCell(new CellAddress(row, column), _workbook.GetWorksheet(sheetName), value, style);
+    }
+
+    /// <summary>
+    /// Applies a dynamic <see cref="CellStyle"/> across the specified A1 <paramref name="cellRange"/> (e.g., <c>L5:CI5</c>) on the first worksheet
+    /// without altering existing cell values or formulas.
+    /// </summary>
+    /// <param name="cellRange">A1 range reference such as <c>A1:G20</c> or a single cell address.</param>
+    /// <param name="style">Dynamic formatting to merge onto every cell in the range.</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook SetRangeStyle(string cellRange, CellStyle style)
+    {
+        ArgumentNullException.ThrowIfNull(style);
+        CellRange range = CellRange.Parse(cellRange);
+        return SetRangeStyle(_workbook.GetWorksheet(), range.Start.Row, range.Start.Column, range.End.Row, range.End.Column, style);
+    }
+
+    /// <summary>
+    /// Applies a dynamic <see cref="CellStyle"/> across the inclusive 1-based rectangular range on the first worksheet
+    /// without altering existing cell values or formulas.
+    /// </summary>
+    /// <param name="startRow">1-based starting row index.</param>
+    /// <param name="startColumn">1-based starting column index.</param>
+    /// <param name="endRow">1-based ending row index.</param>
+    /// <param name="endColumn">1-based ending column index.</param>
+    /// <param name="style">Dynamic formatting to merge onto every cell in the range.</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook SetRangeStyle(int startRow, int startColumn, int endRow, int endColumn, CellStyle style)
+    {
+        ArgumentNullException.ThrowIfNull(style);
+        return SetRangeStyle(_workbook.GetWorksheet(), startRow, startColumn, endRow, endColumn, style);
+    }
+
+    /// <summary>
+    /// Applies a dynamic <see cref="CellStyle"/> across <paramref name="cellRange"/> on the specified <paramref name="sheetName"/>.
+    /// </summary>
+    /// <param name="sheetName">Target worksheet name (case-insensitive).</param>
+    /// <param name="cellRange">A1 range reference such as <c>A1:G20</c>.</param>
+    /// <param name="style">Dynamic formatting to merge onto every cell in the range.</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook SetRangeStyle(string sheetName, string cellRange, CellStyle style)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sheetName);
+        ArgumentNullException.ThrowIfNull(style);
+        CellRange range = CellRange.Parse(cellRange);
+        return SetRangeStyle(_workbook.GetWorksheet(sheetName), range.Start.Row, range.Start.Column, range.End.Row, range.End.Column, style);
+    }
+
+    /// <summary>
+    /// Applies a dynamic <see cref="CellStyle"/> across the inclusive 1-based rectangular range on the specified <paramref name="sheetName"/>.
+    /// </summary>
+    /// <param name="sheetName">Target worksheet name (case-insensitive).</param>
+    /// <param name="startRow">1-based starting row index.</param>
+    /// <param name="startColumn">1-based starting column index.</param>
+    /// <param name="endRow">1-based ending row index.</param>
+    /// <param name="endColumn">1-based ending column index.</param>
+    /// <param name="style">Dynamic formatting to merge onto every cell in the range.</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook SetRangeStyle(string sheetName, int startRow, int startColumn, int endRow, int endColumn, CellStyle style)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sheetName);
+        ArgumentNullException.ThrowIfNull(style);
+        return SetRangeStyle(_workbook.GetWorksheet(sheetName), startRow, startColumn, endRow, endColumn, style);
+    }
+
+    /// <summary>
+    /// Sets the explicit column width in Excel character units for the 1-based <paramref name="column"/> on the first worksheet.
+    /// </summary>
+    /// <param name="column">1-based column index (<c>1..16384</c>).</param>
+    /// <param name="width">Column width in Excel character units (must be positive and finite).</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook SetColumnWidth(int column, double width) =>
+        SetColumnWidth(_workbook.GetWorksheet(), column, width);
+
+    /// <summary>
+    /// Sets the explicit column width in Excel character units for the 1-based <paramref name="column"/> on <paramref name="sheetName"/>.
+    /// </summary>
+    /// <param name="sheetName">Target worksheet name (case-insensitive).</param>
+    /// <param name="column">1-based column index (<c>1..16384</c>).</param>
+    /// <param name="width">Column width in Excel character units (must be positive and finite).</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook SetColumnWidth(string sheetName, int column, double width)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sheetName);
+        return SetColumnWidth(_workbook.GetWorksheet(sheetName), column, width);
+    }
+
+    /// <summary>
+    /// Sets the explicit row height in points for the 1-based <paramref name="row"/> on the first worksheet.
+    /// </summary>
+    /// <param name="row">1-based row index (<c>1..1048576</c>).</param>
+    /// <param name="heightPoints">Row height in points (must be positive and finite, typically <c>1..409</c>).</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook SetRowHeight(int row, double heightPoints) =>
+        SetRowHeight(_workbook.GetWorksheet(), row, heightPoints);
+
+    /// <summary>
+    /// Sets the explicit row height in points for the 1-based <paramref name="row"/> on <paramref name="sheetName"/>.
+    /// </summary>
+    /// <param name="sheetName">Target worksheet name (case-insensitive).</param>
+    /// <param name="row">1-based row index (<c>1..1048576</c>).</param>
+    /// <param name="heightPoints">Row height in points (must be positive and finite).</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook SetRowHeight(string sheetName, int row, double heightPoints)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sheetName);
+        return SetRowHeight(_workbook.GetWorksheet(sheetName), row, heightPoints);
+    }
+
+    /// <summary>
+    /// Inserts a manual horizontal page break immediately after 1-based row <paramref name="afterRow"/> on the first worksheet
+    /// so row <c>afterRow + 1</c> starts at the top of a new page in both Excel Print Preview and PDF export.
+    /// </summary>
+    /// <param name="afterRow">1-based row index after which the page breaks (<c>1..1048576</c>).</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook AddHorizontalPageBreak(int afterRow) =>
+        AddHorizontalPageBreak(_workbook.GetWorksheet(), afterRow);
+
+    /// <summary>
+    /// Inserts a manual horizontal page break immediately after 1-based row <paramref name="afterRow"/> on <paramref name="sheetName"/>.
+    /// </summary>
+    /// <param name="sheetName">Target worksheet name (case-insensitive).</param>
+    /// <param name="afterRow">1-based row index after which the page breaks (<c>1..1048576</c>).</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook AddHorizontalPageBreak(string sheetName, int afterRow)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sheetName);
+        return AddHorizontalPageBreak(_workbook.GetWorksheet(sheetName), afterRow);
+    }
+
+    /// <summary>
+    /// Automatically computes and applies optimal column widths across all populated columns on the first worksheet,
+    /// accounting for formatted numbers, dates, bold fonts, CJK wide characters, and horizontally merged cells.
+    /// </summary>
+    /// <param name="minWidth">Minimum column width in Excel character units (defaults to <c>8.0</c>).</param>
+    /// <param name="maxWidth">Maximum column width in Excel character units (defaults to <c>180.0</c>).</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook AutoFitColumns(double minWidth = 8.0, double maxWidth = 180.0) =>
+        AutoFitColumns(_workbook.GetWorksheet(), minWidth, maxWidth);
+
+    /// <summary>
+    /// Automatically computes and applies optimal column widths across all populated columns on <paramref name="sheetName"/>.
+    /// </summary>
+    /// <param name="sheetName">Target worksheet name (case-insensitive).</param>
+    /// <param name="minWidth">Minimum column width in Excel character units (defaults to <c>8.0</c>).</param>
+    /// <param name="maxWidth">Maximum column width in Excel character units (defaults to <c>180.0</c>).</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook AutoFitColumns(string sheetName, double minWidth = 8.0, double maxWidth = 180.0)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sheetName);
+        return AutoFitColumns(_workbook.GetWorksheet(sheetName), minWidth, maxWidth);
+    }
+
+    /// <summary>
+    /// Automatically expands row heights on the first worksheet to fit multi-line (<c>\n</c>) and wrapped text cleanly.
+    /// </summary>
+    /// <param name="minHeight">Minimum row height in points (defaults to <c>15.0</c>).</param>
+    /// <param name="maxHeight">Maximum row height in points (defaults to <c>409.0</c>, Excel's upper limit).</param>
+    /// <param name="shrinkToFit">When <see langword="false"/> (default), existing taller template rows are preserved; when <see langword="true"/>, rows may also shrink to fit.</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook AutoFitRows(double minHeight = 15.0, double maxHeight = 409.0, bool shrinkToFit = false) =>
+        AutoFitRows(_workbook.GetWorksheet(), minHeight, maxHeight, shrinkToFit);
+
+    /// <summary>
+    /// Automatically expands row heights on <paramref name="sheetName"/> to fit multi-line (<c>\n</c>) and wrapped text cleanly.
+    /// </summary>
+    /// <param name="sheetName">Target worksheet name (case-insensitive).</param>
+    /// <param name="minHeight">Minimum row height in points (defaults to <c>15.0</c>).</param>
+    /// <param name="maxHeight">Maximum row height in points (defaults to <c>409.0</c>, Excel's upper limit).</param>
+    /// <param name="shrinkToFit">When <see langword="false"/> (default), existing taller template rows are preserved; when <see langword="true"/>, rows may also shrink to fit.</param>
+    /// <returns>This <see cref="RenderedWorkbook"/> instance for fluent chaining.</returns>
+    public RenderedWorkbook AutoFitRows(string sheetName, double minHeight = 15.0, double maxHeight = 409.0, bool shrinkToFit = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sheetName);
+        return AutoFitRows(_workbook.GetWorksheet(sheetName), minHeight, maxHeight, shrinkToFit);
     }
 
     /// <summary>
@@ -227,7 +495,7 @@ public sealed class RenderedWorkbook
     public void ToExcel(string outputPath)
     {
         FlushChangesToPackage();
-        _package.Save(outputPath);
+        _package.Save(outputPath, _options.CompressionLevel);
     }
 
     /// <summary>
@@ -237,7 +505,7 @@ public sealed class RenderedWorkbook
     public void ToExcel(Stream outputStream)
     {
         FlushChangesToPackage();
-        _package.Save(outputStream);
+        _package.Save(outputStream, _options.CompressionLevel);
     }
 
     /// <summary>
@@ -247,7 +515,7 @@ public sealed class RenderedWorkbook
     public byte[] ToExcelBytes()
     {
         FlushChangesToPackage();
-        return _package.ToBytes();
+        return _package.ToBytes(_options.CompressionLevel);
     }
 
     /// <summary>
@@ -302,6 +570,27 @@ public sealed class RenderedWorkbook
         {
             XDocument sheetDoc = GetOrLoadSheetDoc(sheet);
             HashSet<XElement> processedTableRows = new(ReferenceEqualityComparer.Instance);
+
+            List<RowShiftOperation> blockOps = MultiRowBlockRepeater.ExpandWorksheetBlocks(
+                _package,
+                sheet,
+                sheetDoc,
+                data,
+                _options,
+                _workbook.SharedStrings,
+                _workbook.Styles,
+                _styleComposer,
+                processedTableRows,
+                out bool blocksModified);
+
+            if (blocksModified)
+            {
+                _dirtySheetParts.Add(sheet.PartPath);
+                _valuesModified = true;
+                _needsFlush = true;
+                allShiftOps.AddRange(blockOps);
+            }
+
             List<RowShiftOperation> sheetOps = TableRowRepeater.ExpandWorksheetTables(
                 _package,
                 sheet,
@@ -310,16 +599,15 @@ public sealed class RenderedWorkbook
                 _options,
                 _workbook.SharedStrings,
                 _workbook.Styles,
-                _stylesDoc,
-                _derivedDateStyles,
+                _styleComposer,
                 processedTableRows,
-                ref _stylesDirty,
                 out bool tableModified);
 
             if (tableModified)
             {
-                _dirtySheetDocs[sheet.PartPath] = sheetDoc;
+                _dirtySheetParts.Add(sheet.PartPath);
                 _valuesModified = true;
+                _needsFlush = true;
                 allShiftOps.AddRange(sheetOps);
             }
 
@@ -328,36 +616,167 @@ public sealed class RenderedWorkbook
 
         if (allShiftOps.Count > 0)
         {
+            Dictionary<string, XDocument> crossSheetDirty = new(StringComparer.OrdinalIgnoreCase);
+            foreach (string partPath in _dirtySheetParts)
+            {
+                if (_loadedSheetDocs.TryGetValue(partPath, out XDocument? loaded))
+                {
+                    crossSheetDirty[partPath] = loaded;
+                }
+            }
+
             TableRowRepeater.ApplyWorkbookAndCrossSheetUpdates(
                 _package,
                 _workbook,
-                _dirtySheetDocs,
+                crossSheetDirty,
                 allShiftOps,
                 _options.EmptyCollectionBehavior);
+
+            foreach (KeyValuePair<string, XDocument> kvp in crossSheetDirty)
+            {
+                _loadedSheetDocs[kvp.Key] = kvp.Value;
+                _dirtySheetParts.Add(kvp.Key);
+                _needsFlush = true;
+            }
         }
     }
 
-    private RenderedWorkbook SetCell(CellAddress address, WorksheetDescriptor sheet, object? value)
+    private RenderedWorkbook SetCell(CellAddress address, WorksheetDescriptor sheet, object? value, CellStyle? style)
     {
-        XDocument doc = GetOrLoadSheetDoc(sheet);
-        XElement root = doc.Root ?? throw new InvalidDataException($"Worksheet '{sheet.Name}' has no XML root.");
-        XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(root);
-
-        XElement sheetData = WorksheetMutator.GetOrCreateSheetData(root, ns);
-        XElement cellEl = WorksheetMutator.GetOrCreateCell(sheetData, address, ns);
-        WorksheetMutator.WriteTypedValue(
-            cellEl,
+        WorksheetPatchBuffer patchBuffer = GetOrCreatePatchBuffer(sheet.PartPath);
+        patchBuffer.SetCell(
+            address.Row,
+            address.Column,
             value,
+            style,
             _workbook.SharedStrings,
-            _workbook.Styles,
-            _stylesDoc,
-            _derivedDateStyles,
-            ref _stylesDirty,
+            _styleComposer,
             _options.FormatCulture);
 
-        WorksheetMutator.ExpandDimensionIfNeeded(root, address, ns);
-        _dirtySheetDocs[sheet.PartPath] = doc;
+        _dirtySheetParts.Add(sheet.PartPath);
         _valuesModified = true;
+        _needsFlush = true;
+        return this;
+    }
+
+    private RenderedWorkbook SetRangeStyle(
+        WorksheetDescriptor sheet,
+        int startRow,
+        int startColumn,
+        int endRow,
+        int endColumn,
+        CellStyle style)
+    {
+        CellAddress start = new(Math.Min(startRow, endRow), Math.Min(startColumn, endColumn));
+        CellAddress end = new(Math.Max(startRow, endRow), Math.Max(startColumn, endColumn));
+
+        WorksheetPatchBuffer patchBuffer = GetOrCreatePatchBuffer(sheet.PartPath);
+        patchBuffer.SetRangeStyle(start.Row, start.Column, end.Row, end.Column, style, _styleComposer);
+
+        _dirtySheetParts.Add(sheet.PartPath);
+        _needsFlush = true;
+        return this;
+    }
+
+    private RenderedWorkbook SetColumnWidth(WorksheetDescriptor sheet, int column, double width)
+    {
+        if (column < 1 || column > CellAddress.MaxColumn)
+        {
+            throw new ArgumentOutOfRangeException(nameof(column), column, "Excel column must be between 1 and 16,384.");
+        }
+
+        if (!double.IsFinite(width) || width <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(width), width, "Column width must be a finite positive number.");
+        }
+
+        WorksheetPatchBuffer patchBuffer = GetOrCreatePatchBuffer(sheet.PartPath);
+        patchBuffer.SetColumnWidth(column, width);
+        _dirtySheetParts.Add(sheet.PartPath);
+        _needsFlush = true;
+        return this;
+    }
+
+    private RenderedWorkbook SetRowHeight(WorksheetDescriptor sheet, int row, double heightPoints)
+    {
+        if (row < 1 || row > CellAddress.MaxRow)
+        {
+            throw new ArgumentOutOfRangeException(nameof(row), row, "Excel row must be between 1 and 1,048,576.");
+        }
+
+        if (!double.IsFinite(heightPoints) || heightPoints <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(heightPoints), heightPoints, "Row height must be a finite positive number.");
+        }
+
+        WorksheetPatchBuffer patchBuffer = GetOrCreatePatchBuffer(sheet.PartPath);
+        patchBuffer.SetRowHeight(row, heightPoints);
+        _dirtySheetParts.Add(sheet.PartPath);
+        _needsFlush = true;
+        return this;
+    }
+
+    private RenderedWorkbook AddHorizontalPageBreak(WorksheetDescriptor sheet, int afterRow)
+    {
+        if (afterRow < 1 || afterRow > CellAddress.MaxRow)
+        {
+            throw new ArgumentOutOfRangeException(nameof(afterRow), afterRow, "Excel row must be between 1 and 1,048,576.");
+        }
+
+        WorksheetPatchBuffer patchBuffer = GetOrCreatePatchBuffer(sheet.PartPath);
+        patchBuffer.AddHorizontalPageBreak(afterRow);
+        _dirtySheetParts.Add(sheet.PartPath);
+        _needsFlush = true;
+        return this;
+    }
+
+    private RenderedWorkbook AutoFitColumns(WorksheetDescriptor sheet, double minWidth, double maxWidth)
+    {
+        if (!double.IsFinite(minWidth) || minWidth <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(minWidth), minWidth, "Minimum column width must be positive and finite.");
+        }
+
+        if (!double.IsFinite(maxWidth) || maxWidth < minWidth)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxWidth), maxWidth, "Maximum column width must be >= minWidth.");
+        }
+
+        XDocument sheetDoc = GetOrLoadSheetDoc(sheet);
+        WorksheetPatchBuffer patchBuffer = GetOrCreatePatchBuffer(sheet.PartPath);
+        WorksheetAutoFitter.AutoFitColumns(sheetDoc, patchBuffer, _workbook.SharedStrings, _styleComposer, minWidth, maxWidth);
+
+        if (patchBuffer.ColumnWidths.Count > 0)
+        {
+            _dirtySheetParts.Add(sheet.PartPath);
+            _needsFlush = true;
+        }
+
+        return this;
+    }
+
+    private RenderedWorkbook AutoFitRows(WorksheetDescriptor sheet, double minHeight, double maxHeight, bool shrinkToFit)
+    {
+        if (!double.IsFinite(minHeight) || minHeight <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(minHeight), minHeight, "Minimum row height must be positive and finite.");
+        }
+
+        if (!double.IsFinite(maxHeight) || maxHeight < minHeight)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxHeight), maxHeight, "Maximum row height must be >= minHeight.");
+        }
+
+        XDocument sheetDoc = GetOrLoadSheetDoc(sheet);
+        WorksheetPatchBuffer patchBuffer = GetOrCreatePatchBuffer(sheet.PartPath);
+        WorksheetAutoFitter.AutoFitRows(sheetDoc, patchBuffer, _workbook.SharedStrings, _styleComposer, minHeight, maxHeight, shrinkToFit);
+
+        if (patchBuffer.MaxActiveRow > 0)
+        {
+            _dirtySheetParts.Add(sheet.PartPath);
+            _needsFlush = true;
+        }
+
         return this;
     }
 
@@ -425,9 +844,7 @@ public sealed class RenderedWorkbook
                             resolvedValue,
                             _workbook.SharedStrings,
                             _workbook.Styles,
-                            _stylesDoc,
-                            _derivedDateStyles,
-                            ref _stylesDirty,
+                            _styleComposer,
                             _options.FormatCulture);
 
                         sheetModified = true;
@@ -465,9 +882,7 @@ public sealed class RenderedWorkbook
                         valueToWrite,
                         _workbook.SharedStrings,
                         _workbook.Styles,
-                        _stylesDoc,
-                        _derivedDateStyles,
-                        ref _stylesDirty,
+                        _styleComposer,
                         _options.FormatCulture);
 
                     sheetModified = true;
@@ -478,7 +893,8 @@ public sealed class RenderedWorkbook
 
         if (sheetModified)
         {
-            _dirtySheetDocs[sheet.PartPath] = doc;
+            _dirtySheetParts.Add(sheet.PartPath);
+            _needsFlush = true;
         }
     }
 
@@ -486,53 +902,83 @@ public sealed class RenderedWorkbook
     {
         XDocument doc = GetOrLoadSheetDoc(sheet);
         XElement? root = doc.Root;
-        if (root is null)
-        {
-            return;
-        }
-
-        XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(root);
-        XElement? sheetData = root.Element(ns + "sheetData");
-        if (sheetData is null)
-        {
-            return;
-        }
-
         bool modified = false;
-        foreach (XElement rowEl in sheetData.Elements(ns + "row"))
+
+        _patchBuffers.TryGetValue(sheet.PartPath, out WorksheetPatchBuffer? patchBuffer);
+
+        if (root is not null)
         {
-            foreach (XElement cellEl in rowEl.Elements(ns + "c"))
+            XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(root);
+            XElement? sheetData = root.Element(ns + "sheetData");
+            if (sheetData is not null)
             {
-                if (!TryReadTextItemFromCell(cellEl, ns, out SharedStringItem? item) || item is null)
+                int fallbackRow = 1;
+                foreach (XElement rowEl in sheetData.Elements(ns + "row"))
                 {
-                    continue;
+                    string? rAttr = rowEl.Attribute("r")?.Value;
+                    int rowNum = !string.IsNullOrEmpty(rAttr) &&
+                                 int.TryParse(rAttr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedRow)
+                        ? parsedRow
+                        : fallbackRow;
+                    fallbackRow = rowNum + 1;
+
+                    RowPatchBuffer? patchRow = patchBuffer?.GetRowOrNull(rowNum);
+                    int fallbackCol = 1;
+
+                    foreach (XElement cellEl in rowEl.Elements(ns + "c"))
+                    {
+                        string? cAttr = cellEl.Attribute("r")?.Value;
+                        int colNum = !string.IsNullOrEmpty(cAttr) && CellAddress.TryParse(cAttr, out CellAddress parsedAddr)
+                            ? parsedAddr.Column
+                            : fallbackCol;
+                        fallbackCol = colNum + 1;
+
+                        // Skip XML cell if SetCell already overwrote its value in WorksheetPatchBuffer
+                        if (patchRow is not null &&
+                            patchRow.TryGetCell(colNum, out CellPatch existingPatch) &&
+                            existingPatch.Kind != CellPatchKind.StyleOnly)
+                        {
+                            continue;
+                        }
+
+                        if (!TryReadTextItemFromCell(cellEl, ns, out SharedStringItem? item) || item is null)
+                        {
+                            continue;
+                        }
+
+                        if (!item.LogicalText.Contains(oldValue, StringComparison.Ordinal))
+                        {
+                            continue;
+                        }
+
+                        SharedStringItem updated = RichTextReplacer.ReplaceLiteralText(item, oldValue, newValue);
+                        object toWrite = updated.IsRichText ? updated : updated.LogicalText;
+                        WorksheetMutator.WriteTypedValue(
+                            cellEl,
+                            toWrite,
+                            _workbook.SharedStrings,
+                            _workbook.Styles,
+                            _styleComposer,
+                            _options.FormatCulture);
+
+                        modified = true;
+                        _valuesModified = true;
+                    }
                 }
-
-                if (!item.LogicalText.Contains(oldValue, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                SharedStringItem updated = RichTextReplacer.ReplaceLiteralText(item, oldValue, newValue);
-                object toWrite = updated.IsRichText ? updated : updated.LogicalText;
-                WorksheetMutator.WriteTypedValue(
-                    cellEl,
-                    toWrite,
-                    _workbook.SharedStrings,
-                    _workbook.Styles,
-                    _stylesDoc,
-                    _derivedDateStyles,
-                    ref _stylesDirty,
-                    _options.FormatCulture);
-
-                modified = true;
-                _valuesModified = true;
             }
+        }
+
+        if (patchBuffer is not null &&
+            patchBuffer.ReplaceTextInSharedStrings(oldValue, newValue, _workbook.SharedStrings))
+        {
+            modified = true;
+            _valuesModified = true;
         }
 
         if (modified)
         {
-            _dirtySheetDocs[sheet.PartPath] = doc;
+            _dirtySheetParts.Add(sheet.PartPath);
+            _needsFlush = true;
         }
     }
 
@@ -643,14 +1089,26 @@ public sealed class RenderedWorkbook
 
     private XDocument GetOrLoadSheetDoc(WorksheetDescriptor sheet)
     {
-        if (_dirtySheetDocs.TryGetValue(sheet.PartPath, out XDocument? cached))
+        if (_loadedSheetDocs.TryGetValue(sheet.PartPath, out XDocument? cached))
         {
             return cached;
         }
 
         XDocument loaded = _package.LoadPartXml(sheet.PartPath, preserveWhitespace: true)
             ?? throw new InvalidDataException($"Worksheet part '{sheet.PartPath}' was not found.");
+        _loadedSheetDocs[sheet.PartPath] = loaded;
         return loaded;
+    }
+
+    private WorksheetPatchBuffer GetOrCreatePatchBuffer(string sheetPartPath)
+    {
+        if (!_patchBuffers.TryGetValue(sheetPartPath, out WorksheetPatchBuffer? buffer))
+        {
+            buffer = new WorksheetPatchBuffer();
+            _patchBuffers[sheetPartPath] = buffer;
+        }
+
+        return buffer;
     }
 
     private string ResolveStylesPartPath()
@@ -670,24 +1128,33 @@ public sealed class RenderedWorkbook
 
     private void FlushChangesToPackage()
     {
-        foreach (KeyValuePair<string, XDocument> kvp in _dirtySheetDocs)
+        if (!_needsFlush)
         {
-            if (_valuesModified && kvp.Value.Root is not null)
-            {
-                XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(kvp.Value.Root);
-                XElement? sheetData = kvp.Value.Root.Element(ns + "sheetData");
-                if (sheetData is not null)
-                {
-                    WorksheetMutator.ClearStaleFormulaCaches(sheetData, ns);
-                }
-            }
-
-            _package.SetPartXml(kvp.Key, kvp.Value);
+            return;
         }
 
-        if (_stylesDirty && _stylesDoc is not null)
+        foreach (string partPath in _dirtySheetParts)
         {
-            _package.SetPartXml(_stylesPartPath, _stylesDoc);
+            if (!_loadedSheetDocs.TryGetValue(partPath, out XDocument? sheetDoc))
+            {
+                sheetDoc = _package.LoadPartXml(partPath, preserveWhitespace: true)
+                    ?? throw new InvalidDataException($"Worksheet part '{partPath}' was not found.");
+                _loadedSheetDocs[partPath] = sheetDoc;
+            }
+
+            _patchBuffers.TryGetValue(partPath, out WorksheetPatchBuffer? patchBuffer);
+            byte[] xmlBytes = WorksheetStreamingSerializer.Serialize(
+                sheetDoc,
+                patchBuffer,
+                _workbook.Styles,
+                _styleComposer,
+                clearStaleFormulaCaches: _valuesModified);
+            _package.SetPartBytes(partPath, xmlBytes);
+        }
+
+        if (_styleComposer.IsModified)
+        {
+            _styleComposer.EnsureDefaultWorkbookStylesRegistered(_package, _stylesPartPath, _workbook.WorkbookPartPath);
         }
 
         if (_valuesModified)
@@ -702,5 +1169,7 @@ public sealed class RenderedWorkbook
                 _package.SetPartXml(_workbook.WorkbookPartPath, workbookDoc);
             }
         }
+
+        _needsFlush = false;
     }
 }

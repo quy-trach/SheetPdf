@@ -12,7 +12,7 @@ public sealed class UnifiedExcelToPdfTests
         Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
 
     private static readonly string GoldenDir = Path.Combine(RepoRoot, "samples", "golden");
-    private static readonly string VisualCheckDir = Path.Combine(RepoRoot, "artifacts", "visual-check");
+    private static readonly string VisualCheckDir = TestPaths.GetVisualCheckDir(RepoRoot);
 
     [Fact]
     public void FormulaEvaluator_EvaluatesArithmeticAggregatesCrossSheetConditionalsAndGuardsCycles()

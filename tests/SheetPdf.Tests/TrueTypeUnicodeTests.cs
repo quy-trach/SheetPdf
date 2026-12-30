@@ -252,7 +252,7 @@ public sealed class TrueTypeUnicodeTests
         PdfFont? cjk = cjkTtcPath is not null ? PdfFont.FromFile(cjkTtcPath, faceIndex: 0) : null;
 
         string repoRoot = FindRepoRoot();
-        string outputPath = Path.Combine(repoRoot, "artifacts", "visual-check", "step2_2_unicode_multilingual.pdf");
+        string outputPath = TestPaths.GetVisualCheckPath(repoRoot, "step2_2_unicode_multilingual.pdf");
 
         var doc = PdfDocument.Create(pdf =>
         {

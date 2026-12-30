@@ -206,7 +206,7 @@ public sealed class PdfImagesAndLayoutTests
     public void VisualCheck_GeneratesThreePageBilingualReportWithTransparentPngLogoAndRepeatingTableHeader()
     {
         string repoRoot = FindRepoRoot();
-        string outputPath = Path.Combine(repoRoot, "artifacts", "visual-check", "step2_4_images_multipage_report.pdf");
+        string outputPath = TestPaths.GetVisualCheckPath(repoRoot, "step2_4_images_multipage_report.pdf");
 
         // Build a crisp 96x96 transparent PNG geometric corporate emblem (circle + white "S" motif on transparent bg).
         PdfImage logoPng = PdfImage.FromBytes(CreateCorporateEmblemTransparentPng(96, 96));

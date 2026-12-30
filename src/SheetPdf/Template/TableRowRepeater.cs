@@ -12,7 +12,8 @@ internal readonly record struct RowShiftOperation(
     string SheetName,
     int TemplateRow,
     int ItemCount,
-    int Delta);
+    int Delta,
+    bool IsBlockShift = false);
 
 /// <summary>
 /// Expands repeating table rows (<c>{{Items.Field}}</c> / <c>{{Items.$index}}</c>) inside an OpenXML worksheet
@@ -29,10 +30,8 @@ internal static class TableRowRepeater
         TemplateOptions options,
         SharedStringTable sharedStrings,
         StyleSheetInfo styles,
-        XDocument? stylesDoc,
-        Dictionary<int, int> derivedDateStyles,
+        DynamicStyleComposer styleComposer,
         HashSet<XElement> processedRows,
-        ref bool stylesDirty,
         out bool sheetModified)
     {
         sheetModified = false;
@@ -121,11 +120,12 @@ internal static class TableRowRepeater
                     ShiftDownstreamRowElements(sheetData, ns, templateRowNumber, delta);
                 }
 
+                TemplateRowPlan rowPlan = BuildTemplateRowPlan(candidateRow, ns, options, sharedStrings);
                 List<XElement> expandedRows = new(itemCount);
                 for (int k = 0; k < itemCount; k++)
                 {
-                    XElement clonedRow = CloneAndBindItemRow(
-                        candidateRow,
+                    XElement clonedRow = BuildBoundItemRow(
+                        rowPlan,
                         ns,
                         sheet.Name,
                         templateRowNumber,
@@ -137,9 +137,7 @@ internal static class TableRowRepeater
                         options,
                         sharedStrings,
                         styles,
-                        stylesDoc,
-                        derivedDateStyles,
-                        ref stylesDirty);
+                        styleComposer);
 
                     expandedRows.Add(clonedRow);
                     processedRows.Add(clonedRow);
@@ -262,13 +260,21 @@ internal static class TableRowRepeater
                     string updatedFormula = origFormula;
                     foreach (RowShiftOperation op in externalOps)
                     {
-                        updatedFormula = FormulaShifter.ShiftWorksheetFormula(
-                            updatedFormula,
-                            op.SheetName,
-                            isTargetSheet: false,
-                            op.TemplateRow,
-                            op.ItemCount,
-                            emptyBehavior);
+                        updatedFormula = op.IsBlockShift
+                            ? FormulaShifter.ShiftRowsInRange(
+                                updatedFormula,
+                                op.SheetName,
+                                op.TemplateRow + 1,
+                                CellAddress.MaxRow,
+                                op.Delta,
+                                isCurrentSheet: false)
+                            : FormulaShifter.ShiftWorksheetFormula(
+                                updatedFormula,
+                                op.SheetName,
+                                isTargetSheet: false,
+                                op.TemplateRow,
+                                op.ItemCount,
+                                emptyBehavior);
                     }
 
                     if (!string.Equals(updatedFormula, origFormula, StringComparison.Ordinal))
@@ -370,8 +376,118 @@ internal static class TableRowRepeater
         return false;
     }
 
-    private static XElement CloneAndBindItemRow(
+    private sealed record TemplateRowPlan(
+        List<XAttribute> RowAttributesWithoutR,
+        TemplateCellPlan[] Cells);
+
+    private sealed record TemplateCellPlan(
+        int Column,
+        string? StyleAttrValue,
+        XElement SourceCell,
+        bool HasFormula,
+        string? RawFormula,
+        bool HasNonFormulaExtraAttributes,
+        SharedStringItem? SourceTextItem,
+        List<PlaceholderToken>? Tokens,
+        bool IsSinglePurePlaceholder);
+
+    private static TemplateRowPlan BuildTemplateRowPlan(
         XElement templateRow,
+        XNamespace ns,
+        TemplateOptions options,
+        SharedStringTable sharedStrings)
+    {
+        List<XAttribute> rowAttrs = [];
+        foreach (XAttribute attr in templateRow.Attributes())
+        {
+            if (attr.Name.Namespace == XNamespace.None && string.Equals(attr.Name.LocalName, "r", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            rowAttrs.Add(attr);
+        }
+
+        List<TemplateCellPlan> cells = [];
+        XName cName = ns + "c";
+        XName fName = ns + "f";
+        int fallbackCol = 1;
+
+        foreach (XElement cellEl in templateRow.Elements(cName))
+        {
+            string? rAttr = cellEl.Attribute("r")?.Value;
+            int colIndex = (!string.IsNullOrEmpty(rAttr) && CellAddress.TryParse(rAttr, out CellAddress origAddr))
+                ? origAddr.Column
+                : fallbackCol;
+            fallbackCol = colIndex + 1;
+
+            string? sAttr = cellEl.Attribute("s")?.Value;
+            bool hasExtraAttrs = false;
+            foreach (XAttribute a in cellEl.Attributes())
+            {
+                if (a.Name.Namespace != XNamespace.None ||
+                    (!string.Equals(a.Name.LocalName, "r", StringComparison.Ordinal) &&
+                     !string.Equals(a.Name.LocalName, "s", StringComparison.Ordinal) &&
+                     !string.Equals(a.Name.LocalName, "t", StringComparison.Ordinal)))
+                {
+                    hasExtraAttrs = true;
+                    break;
+                }
+            }
+
+            XElement? fEl = cellEl.Element(fName);
+            if (fEl is not null)
+            {
+                cells.Add(new TemplateCellPlan(
+                    colIndex,
+                    sAttr,
+                    cellEl,
+                    HasFormula: true,
+                    RawFormula: fEl.Value,
+                    HasNonFormulaExtraAttributes: hasExtraAttrs,
+                    SourceTextItem: null,
+                    Tokens: null,
+                    IsSinglePurePlaceholder: false));
+                continue;
+            }
+
+            if (TryReadCellText(cellEl, ns, sharedStrings, out SharedStringItem? sourceItem) && sourceItem is not null)
+            {
+                List<PlaceholderToken> tokens = PlaceholderParser.ParseTokens(sourceItem.LogicalText, options.AllowSmartMarkers);
+                if (tokens.Count > 0)
+                {
+                    bool isPure = PlaceholderParser.IsSinglePurePlaceholder(sourceItem.LogicalText, tokens);
+                    cells.Add(new TemplateCellPlan(
+                        colIndex,
+                        sAttr,
+                        cellEl,
+                        HasFormula: false,
+                        RawFormula: null,
+                        HasNonFormulaExtraAttributes: hasExtraAttrs,
+                        SourceTextItem: sourceItem,
+                        Tokens: tokens,
+                        IsSinglePurePlaceholder: isPure));
+                    continue;
+                }
+            }
+
+            cells.Add(new TemplateCellPlan(
+                colIndex,
+                sAttr,
+                cellEl,
+                HasFormula: false,
+                RawFormula: null,
+                HasNonFormulaExtraAttributes: hasExtraAttrs,
+                SourceTextItem: null,
+                Tokens: null,
+                IsSinglePurePlaceholder: false));
+        }
+
+        return new TemplateRowPlan(rowAttrs, cells.ToArray());
+    }
+
+    private static XElement BuildBoundItemRow(
+        TemplateRowPlan plan,
         XNamespace ns,
         string sheetName,
         int templateRowNumber,
@@ -383,64 +499,67 @@ internal static class TableRowRepeater
         TemplateOptions options,
         SharedStringTable sharedStrings,
         StyleSheetInfo styles,
-        XDocument? stylesDoc,
-        Dictionary<int, int> derivedDateStyles,
-        ref bool stylesDirty)
+        DynamicStyleComposer styleComposer)
     {
         int targetRowNumber = templateRowNumber + itemOffset;
-        XElement clonedRow = new(templateRow);
-        clonedRow.SetAttributeValue("r", targetRowNumber.ToString(CultureInfo.InvariantCulture));
-
-        int fallbackCol = 1;
-        foreach (XElement cellEl in clonedRow.Elements(ns + "c"))
+        XElement rowEl = new(ns + "row", new XAttribute("r", targetRowNumber.ToString(CultureInfo.InvariantCulture)));
+        for (int a = 0; a < plan.RowAttributesWithoutR.Count; a++)
         {
-            string? rAttr = cellEl.Attribute("r")?.Value;
-            int colIndex = (!string.IsNullOrEmpty(rAttr) && CellAddress.TryParse(rAttr, out CellAddress origAddr))
-                ? origAddr.Column
-                : fallbackCol;
+            XAttribute attr = plan.RowAttributesWithoutR[a];
+            rowEl.Add(new XAttribute(attr.Name, attr.Value));
+        }
 
-            fallbackCol = colIndex + 1;
-            cellEl.SetAttributeValue("r", new CellAddress(targetRowNumber, colIndex).ToRelativeString());
+        XName cName = ns + "c";
+        XName fName = ns + "f";
+        Span<char> addrBuf = stackalloc char[16];
+
+        for (int i = 0; i < plan.Cells.Length; i++)
+        {
+            TemplateCellPlan cellPlan = plan.Cells[i];
+            int addrLen = CellAddress.WriteRelativeAddress(addrBuf, targetRowNumber, cellPlan.Column);
+            string targetRef = new(addrBuf[..addrLen]);
 
             // 1. Intra-row formula cell
-            XElement? fEl = cellEl.Element(ns + "f");
-            if (fEl is not null)
+            if (cellPlan.HasFormula)
             {
-                // Detach shared-formula attributes so each duplicated row owns an independent formula expression
-                fEl.Attribute("t")?.Remove();
-                fEl.Attribute("ref")?.Remove();
-                fEl.Attribute("si")?.Remove();
-
-                if (!string.IsNullOrEmpty(fEl.Value))
+                XElement clonedCell = new(cellPlan.SourceCell);
+                clonedCell.SetAttributeValue("r", targetRef);
+                XElement? fEl = clonedCell.Element(fName);
+                if (fEl is not null)
                 {
-                    fEl.Value = FormulaShifter.ShiftIntraRowFormula(
-                        fEl.Value,
-                        sheetName,
-                        templateRowNumber,
-                        itemOffset,
-                        totalDelta);
+                    fEl.Attribute("t")?.Remove();
+                    fEl.Attribute("ref")?.Remove();
+                    fEl.Attribute("si")?.Remove();
+
+                    if (!string.IsNullOrEmpty(cellPlan.RawFormula))
+                    {
+                        fEl.Value = FormulaShifter.ShiftIntraRowFormula(
+                            cellPlan.RawFormula,
+                            sheetName,
+                            templateRowNumber,
+                            itemOffset,
+                            totalDelta);
+                    }
                 }
 
-                StripStaleFormulaCacheOnCell(cellEl, ns);
+                StripStaleFormulaCacheOnCell(clonedCell, ns);
+                rowEl.Add(clonedCell);
                 continue;
             }
 
-            // 2. Placeholder binding inside cell
-            if (!TryReadCellText(cellEl, ns, sharedStrings, out SharedStringItem? sourceItem) || sourceItem is null)
+            // 2. Static cell (no placeholders, no formulas) -> clone directly with updated coordinate
+            if (cellPlan.Tokens is null || cellPlan.SourceTextItem is null)
             {
+                XElement clonedStatic = new(cellPlan.SourceCell);
+                clonedStatic.SetAttributeValue("r", targetRef);
+                rowEl.Add(clonedStatic);
                 continue;
             }
 
-            string logicalText = sourceItem.LogicalText;
-            List<PlaceholderToken> tokens = PlaceholderParser.ParseTokens(logicalText, options.AllowSmartMarkers);
-            if (tokens.Count == 0)
+            // 3. Pure single-placeholder cell -> construct fresh cell directly without cloning/removing stale <v>
+            if (cellPlan.IsSinglePurePlaceholder)
             {
-                continue;
-            }
-
-            if (PlaceholderParser.IsSinglePurePlaceholder(logicalText, tokens))
-            {
-                PlaceholderToken single = tokens[0];
+                PlaceholderToken single = cellPlan.Tokens[0];
                 if (TryResolveItemOrOuterToken(
                         single,
                         collectionName,
@@ -449,26 +568,39 @@ internal static class TableRowRepeater
                         rootModel,
                         options,
                         out object? resolvedVal,
-                        out bool keepOriginal) &&
-                    !keepOriginal)
+                        out bool keepOriginal))
                 {
+                    if (keepOriginal)
+                    {
+                        XElement kept = new(cellPlan.SourceCell);
+                        kept.SetAttributeValue("r", targetRef);
+                        rowEl.Add(kept);
+                        continue;
+                    }
+
+                    XElement cellEl = CreateFreshCellElement(cName, targetRef, cellPlan);
                     WorksheetMutator.WriteTypedValue(
                         cellEl,
                         resolvedVal,
                         sharedStrings,
                         styles,
-                        stylesDoc,
-                        derivedDateStyles,
-                        ref stylesDirty,
+                        styleComposer,
                         options.FormatCulture);
+                    rowEl.Add(cellEl);
+                    continue;
                 }
 
+                XElement unresolved = new(cellPlan.SourceCell);
+                unresolved.SetAttributeValue("r", targetRef);
+                rowEl.Add(unresolved);
                 continue;
             }
 
-            List<(PlaceholderToken Token, string Replacement)> replacements = new(tokens.Count);
-            foreach (PlaceholderToken token in tokens)
+            // 4. Mixed-text, multi-placeholder, or formatted placeholder
+            List<(PlaceholderToken Token, string Replacement)> replacements = new(cellPlan.Tokens.Count);
+            for (int t = 0; t < cellPlan.Tokens.Count; t++)
             {
+                PlaceholderToken token = cellPlan.Tokens[t];
                 if (TryResolveItemOrOuterToken(
                         token,
                         collectionName,
@@ -487,21 +619,52 @@ internal static class TableRowRepeater
 
             if (replacements.Count > 0)
             {
-                SharedStringItem updated = RichTextReplacer.ReplacePlaceholders(sourceItem, replacements);
+                SharedStringItem updated = RichTextReplacer.ReplacePlaceholders(cellPlan.SourceTextItem, replacements);
                 object toWrite = updated.IsRichText ? updated : updated.LogicalText;
+                XElement cellEl = CreateFreshCellElement(cName, targetRef, cellPlan);
                 WorksheetMutator.WriteTypedValue(
                     cellEl,
                     toWrite,
                     sharedStrings,
                     styles,
-                    stylesDoc,
-                    derivedDateStyles,
-                    ref stylesDirty,
+                    styleComposer,
                     options.FormatCulture);
+                rowEl.Add(cellEl);
+            }
+            else
+            {
+                XElement untouched = new(cellPlan.SourceCell);
+                untouched.SetAttributeValue("r", targetRef);
+                rowEl.Add(untouched);
             }
         }
 
-        return clonedRow;
+        return rowEl;
+    }
+
+    private static XElement CreateFreshCellElement(XName cName, string targetRef, TemplateCellPlan plan)
+    {
+        if (!plan.HasNonFormulaExtraAttributes)
+        {
+            return plan.StyleAttrValue is not null
+                ? new XElement(cName, new XAttribute("r", targetRef), new XAttribute("s", plan.StyleAttrValue))
+                : new XElement(cName, new XAttribute("r", targetRef));
+        }
+
+        XElement cell = new(cName, new XAttribute("r", targetRef));
+        foreach (XAttribute attr in plan.SourceCell.Attributes())
+        {
+            if (attr.Name.Namespace == XNamespace.None &&
+                (string.Equals(attr.Name.LocalName, "r", StringComparison.Ordinal) ||
+                 string.Equals(attr.Name.LocalName, "t", StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
+            cell.Add(new XAttribute(attr.Name, attr.Value));
+        }
+
+        return cell;
     }
 
     private static bool TryResolveItemOrOuterToken(
@@ -607,7 +770,7 @@ internal static class TableRowRepeater
             : Convert.ToString(value, options.FormatCulture) ?? string.Empty;
     }
 
-    private static void MaterializeSharedFormulas(XElement sheetData, XNamespace ns)
+    internal static void MaterializeSharedFormulas(XElement sheetData, XNamespace ns)
     {
         XName rowName = ns + "row";
         XName cName = ns + "c";
@@ -935,7 +1098,7 @@ internal static class TableRowRepeater
         dimEl.SetAttributeValue("ref", updated.ToString());
     }
 
-    private static void UpdateAuxiliaryWorksheetRanges(
+    internal static void UpdateAuxiliaryWorksheetRanges(
         XlsxPackage package,
         string sheetPartPath,
         XElement worksheetRoot,
@@ -943,7 +1106,8 @@ internal static class TableRowRepeater
         int templateRow,
         int itemCount,
         EmptyCollectionBehavior emptyBehavior,
-        int delta)
+        int delta,
+        bool shiftRowBreaks = true)
     {
         if (delta == 0 && !(itemCount == 0 && emptyBehavior == EmptyCollectionBehavior.RemoveRow))
         {
@@ -991,6 +1155,49 @@ internal static class TableRowRepeater
             else
             {
                 dvsEl.SetAttributeValue("count", remainingDv.ToString(CultureInfo.InvariantCulture));
+            }
+        }
+
+        // 3b. <rowBreaks><brk id="..." .../></rowBreaks>
+        XElement? rowBreaksEl = shiftRowBreaks ? worksheetRoot.Element(ns + "rowBreaks") : null;
+        if (rowBreaksEl is not null && delta != 0)
+        {
+            List<XElement> shiftedBreaks = [];
+            int manualCount = 0;
+            foreach (XElement brkEl in rowBreaksEl.Elements(ns + "brk"))
+            {
+                string? idVal = brkEl.Attribute("id")?.Value;
+                if (!int.TryParse(idVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) || id < 1)
+                {
+                    continue;
+                }
+
+                int newId = id >= templateRow ? id + delta : id;
+                if (newId < 1)
+                {
+                    continue;
+                }
+
+                brkEl.SetAttributeValue("id", newId.ToString(CultureInfo.InvariantCulture));
+                shiftedBreaks.Add(brkEl);
+
+                string? man = brkEl.Attribute("man")?.Value;
+                if (string.Equals(man, "1", StringComparison.Ordinal) ||
+                    string.Equals(man, "true", StringComparison.OrdinalIgnoreCase))
+                {
+                    manualCount++;
+                }
+            }
+
+            if (shiftedBreaks.Count == 0)
+            {
+                rowBreaksEl.Remove();
+            }
+            else
+            {
+                rowBreaksEl.ReplaceNodes(shiftedBreaks);
+                rowBreaksEl.SetAttributeValue("count", shiftedBreaks.Count.ToString(CultureInfo.InvariantCulture));
+                rowBreaksEl.SetAttributeValue("manualBreakCount", manualCount.ToString(CultureInfo.InvariantCulture));
             }
         }
 
@@ -1171,7 +1378,7 @@ internal static class TableRowRepeater
         return !string.Equals(updatedToken, token, StringComparison.Ordinal);
     }
 
-    private static void ShiftWorksheetDrawings(
+    internal static void ShiftWorksheetDrawings(
         XlsxPackage package,
         string sheetPartPath,
         XElement worksheetRoot,

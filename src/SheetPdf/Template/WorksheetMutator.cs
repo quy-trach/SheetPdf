@@ -126,9 +126,7 @@ internal static class WorksheetMutator
         object? value,
         SharedStringTable sharedStrings,
         StyleSheetInfo styles,
-        XDocument? stylesDoc,
-        Dictionary<int, int> derivedDateStyles,
-        ref bool stylesModified,
+        DynamicStyleComposer styleComposer,
         CultureInfo formatCulture)
     {
         XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(cellElement);
@@ -171,20 +169,20 @@ internal static class WorksheetMutator
 
             case DateTime dtVal:
             {
-                WriteOaDateCell(cellElement, dtVal, ns, sharedStrings, styles, stylesDoc, derivedDateStyles, ref stylesModified, formatCulture);
+                WriteOaDateCell(cellElement, dtVal, ns, sharedStrings, styles, styleComposer, formatCulture);
                 return;
             }
 
             case DateTimeOffset dtoVal:
             {
-                WriteOaDateCell(cellElement, dtoVal.DateTime, ns, sharedStrings, styles, stylesDoc, derivedDateStyles, ref stylesModified, formatCulture);
+                WriteOaDateCell(cellElement, dtoVal.DateTime, ns, sharedStrings, styles, styleComposer, formatCulture);
                 return;
             }
 
             case DateOnly dateOnlyVal:
             {
                 DateTime dt = dateOnlyVal.ToDateTime(TimeOnly.MinValue);
-                WriteOaDateCell(cellElement, dt, ns, sharedStrings, styles, stylesDoc, derivedDateStyles, ref stylesModified, formatCulture);
+                WriteOaDateCell(cellElement, dt, ns, sharedStrings, styles, styleComposer, formatCulture);
                 return;
             }
 
@@ -412,9 +410,7 @@ internal static class WorksheetMutator
         XNamespace ns,
         SharedStringTable sharedStrings,
         StyleSheetInfo styles,
-        XDocument? stylesDoc,
-        Dictionary<int, int> derivedDateStyles,
-        ref bool stylesModified,
+        DynamicStyleComposer styleComposer,
         CultureInfo formatCulture)
     {
         // Excel OADate requires year >= 100 (and dates >= 1900-01-01 display cleanly without ### in Excel)
@@ -431,90 +427,15 @@ internal static class WorksheetMutator
             ? parsedStyle
             : 0;
 
-        // If the cell does not already carry a Date format, clone its existing <xf> (preserving border, fill, font, alignment)
-        // and attach built-in Short Date (numFmtId=14) so Excel renders a formatted date rather than a raw serial integer.
-        if (!styles.IsDateStyle(currentStyle) && stylesDoc?.Root is not null)
+        // If the cell does not already carry a Date format, compose a derived Short Date (numFmtId=14) style
+        // through DynamicStyleComposer so styles.xml and StyleSheetInfo stay in exact sync.
+        if (!styles.IsDateStyle(currentStyle))
         {
-            if (!derivedDateStyles.TryGetValue(currentStyle, out int derivedIdx))
-            {
-                int? created = GetOrCreateDerivedDateCellXf(stylesDoc, currentStyle, out bool addedNewXf);
-                if (created.HasValue)
-                {
-                    derivedIdx = created.Value;
-                    derivedDateStyles[currentStyle] = derivedIdx;
-                    if (addedNewXf)
-                    {
-                        stylesModified = true;
-                    }
-                }
-                else
-                {
-                    derivedIdx = currentStyle;
-                }
-            }
-
+            int derivedIdx = styleComposer.ResolveDateStyle(currentStyle);
             cellElement.SetAttributeValue("s", derivedIdx.ToString(CultureInfo.InvariantCulture));
         }
 
         double serial = dtVal.ToOADate();
         cellElement.Add(new XElement(ns + "v", serial.ToString("G17", CultureInfo.InvariantCulture)));
-    }
-
-    private static int? GetOrCreateDerivedDateCellXf(XDocument stylesDoc, int sourceStyleIndex, out bool addedNewXf)
-    {
-        addedNewXf = false;
-        XElement? root = stylesDoc.Root;
-        if (root is null)
-        {
-            return null;
-        }
-
-        XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(root);
-        XElement? cellXfs = root.Element(ns + "cellXfs");
-        if (cellXfs is null)
-        {
-            return null;
-        }
-
-        List<XElement> xfs = cellXfs.Elements(ns + "xf").ToList();
-        if (sourceStyleIndex == 0)
-        {
-            for (int i = 0; i < xfs.Count; i++)
-            {
-                XElement candidate = xfs[i];
-                if (string.Equals(candidate.Attribute("numFmtId")?.Value, "14", StringComparison.Ordinal) &&
-                    string.Equals(candidate.Attribute("fontId")?.Value ?? "0", "0", StringComparison.Ordinal) &&
-                    string.Equals(candidate.Attribute("fillId")?.Value ?? "0", "0", StringComparison.Ordinal) &&
-                    string.Equals(candidate.Attribute("borderId")?.Value ?? "0", "0", StringComparison.Ordinal))
-                {
-                    return i;
-                }
-            }
-        }
-
-        XElement clonedXf;
-        if (sourceStyleIndex >= 0 && sourceStyleIndex < xfs.Count)
-        {
-            clonedXf = new XElement(xfs[sourceStyleIndex]);
-            clonedXf.SetAttributeValue("numFmtId", "14");
-            clonedXf.SetAttributeValue("applyNumberFormat", "1");
-        }
-        else
-        {
-            clonedXf = new XElement(
-                ns + "xf",
-                new XAttribute("numFmtId", "14"),
-                new XAttribute("fontId", "0"),
-                new XAttribute("fillId", "0"),
-                new XAttribute("borderId", "0"),
-                new XAttribute("xfId", "0"),
-                new XAttribute("applyNumberFormat", "1"));
-        }
-
-        int newIndex = xfs.Count;
-        cellXfs.Add(clonedXf);
-        cellXfs.SetAttributeValue("count", (newIndex + 1).ToString(CultureInfo.InvariantCulture));
-        addedNewXf = true;
-        return newIndex;
     }
 }

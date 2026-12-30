@@ -673,6 +673,288 @@ public sealed class PdfPageCanvas
     }
 
     /// <summary>
+    /// Draws wrapped text inside the rectangular box <c>(x, y, width, height)</c> using a Standard 14 Type 1 font,
+    /// with optional horizontal/vertical alignment and PDF clipping (<c>re W n</c>) to guarantee zero overflow.
+    /// </summary>
+    /// <returns>Total height in PDF points required by all wrapped lines (even if clipped).</returns>
+    public double DrawTextInBox(
+        string text,
+        double x,
+        double y,
+        double width,
+        double height,
+        double fontSize,
+        PdfStandardFont font = PdfStandardFont.Helvetica,
+        PdfColor? color = null,
+        PdfTextAlignment horizontalAlignment = PdfTextAlignment.Left,
+        PdfVerticalAlignment verticalAlignment = PdfVerticalAlignment.Top,
+        double lineHeightMultiplier = 1.25,
+        bool clip = true)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ValidateTextBoxArgs(x, y, width, height, fontSize, lineHeightMultiplier);
+
+        if (text.Length == 0)
+        {
+            return 0.0;
+        }
+
+        IReadOnlyList<string> lines = PdfTextWrapper.Wrap(text, width, fontSize, font);
+        double ascent = fontSize * 0.72;
+        double descent = -fontSize * 0.22;
+
+        return RenderWrappedLinesInBox(
+            lines,
+            x,
+            y,
+            width,
+            height,
+            fontSize,
+            ascent,
+            descent,
+            horizontalAlignment,
+            verticalAlignment,
+            lineHeightMultiplier,
+            clip,
+            (line, bx, baselineY, boxW, align) => DrawText(line, bx, baselineY, boxW, fontSize, align, font, color));
+    }
+
+    /// <summary>
+    /// Draws wrapped Unicode text inside the rectangular box <c>(x, y, width, height)</c> using a TrueType <see cref="PdfFont"/>,
+    /// automatically breaking long tokens/CJK/Vietnamese lines and optionally clipping to the box boundary.
+    /// </summary>
+    /// <returns>Total height in PDF points required by all wrapped lines.</returns>
+    public double DrawTextInBox(
+        string text,
+        double x,
+        double y,
+        double width,
+        double height,
+        double fontSize,
+        PdfFont font,
+        PdfColor? color = null,
+        PdfTextAlignment horizontalAlignment = PdfTextAlignment.Left,
+        PdfVerticalAlignment verticalAlignment = PdfVerticalAlignment.Top,
+        double lineHeightMultiplier = 1.25,
+        bool clip = true)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(font);
+        ValidateTextBoxArgs(x, y, width, height, fontSize, lineHeightMultiplier);
+
+        if (text.Length == 0)
+        {
+            return 0.0;
+        }
+
+        IReadOnlyList<string> lines = PdfTextWrapper.Wrap(text, width, fontSize, font);
+        double ascent = font.GetAscent(fontSize);
+        double descent = font.GetDescent(fontSize);
+
+        return RenderWrappedLinesInBox(
+            lines,
+            x,
+            y,
+            width,
+            height,
+            fontSize,
+            ascent,
+            descent,
+            horizontalAlignment,
+            verticalAlignment,
+            lineHeightMultiplier,
+            clip,
+            (line, bx, baselineY, boxW, align) => DrawText(line, bx, baselineY, boxW, fontSize, align, font, color));
+    }
+
+    /// <summary>
+    /// Draws wrapped multilingual Unicode text inside <c>(x, y, width, height)</c> using an ordered fallback <paramref name="fontChain"/>,
+    /// with automatic line wrapping and optional PDF box clipping.
+    /// </summary>
+    /// <returns>Total height in PDF points required by all wrapped lines.</returns>
+    public double DrawTextInBox(
+        string text,
+        double x,
+        double y,
+        double width,
+        double height,
+        double fontSize,
+        IReadOnlyList<PdfFont> fontChain,
+        PdfColor? color = null,
+        PdfTextAlignment horizontalAlignment = PdfTextAlignment.Left,
+        PdfVerticalAlignment verticalAlignment = PdfVerticalAlignment.Top,
+        double lineHeightMultiplier = 1.25,
+        bool clip = true)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(fontChain);
+        if (fontChain.Count == 0)
+        {
+            throw new ArgumentException("Font fallback chain must contain at least one font.", nameof(fontChain));
+        }
+
+        ValidateTextBoxArgs(x, y, width, height, fontSize, lineHeightMultiplier);
+
+        if (text.Length == 0)
+        {
+            return 0.0;
+        }
+
+        if (fontChain.Count == 1)
+        {
+            return DrawTextInBox(text, x, y, width, height, fontSize, fontChain[0], color, horizontalAlignment, verticalAlignment, lineHeightMultiplier, clip);
+        }
+
+        IReadOnlyList<string> lines = PdfTextWrapper.Wrap(text, width, fontSize, fontChain);
+        PdfFont primary = fontChain[0];
+        double ascent = primary.GetAscent(fontSize);
+        double descent = primary.GetDescent(fontSize);
+
+        return RenderWrappedLinesInBox(
+            lines,
+            x,
+            y,
+            width,
+            height,
+            fontSize,
+            ascent,
+            descent,
+            horizontalAlignment,
+            verticalAlignment,
+            lineHeightMultiplier,
+            clip,
+            (line, bx, baselineY, boxW, align) => DrawText(line, bx, baselineY, boxW, fontSize, align, fontChain, color));
+    }
+
+    /// <summary>
+    /// Draws wrapped multilingual Unicode text inside <c>(x, y, width, height)</c> resolving fonts from <paramref name="fonts"/>,
+    /// with automatic line wrapping and optional PDF box clipping.
+    /// </summary>
+    /// <returns>Total height in PDF points required by all wrapped lines.</returns>
+    public double DrawTextInBox(
+        string text,
+        double x,
+        double y,
+        double width,
+        double height,
+        double fontSize,
+        FontRegistry fonts,
+        string? fontFamily = null,
+        bool bold = false,
+        bool italic = false,
+        PdfColor? color = null,
+        PdfTextAlignment horizontalAlignment = PdfTextAlignment.Left,
+        PdfVerticalAlignment verticalAlignment = PdfVerticalAlignment.Top,
+        double lineHeightMultiplier = 1.25,
+        bool clip = true)
+    {
+        ArgumentNullException.ThrowIfNull(fonts);
+        IReadOnlyList<PdfFont> chain = fonts.ResolveChain(fontFamily, bold, italic);
+        return DrawTextInBox(text, x, y, width, height, fontSize, chain, color, horizontalAlignment, verticalAlignment, lineHeightMultiplier, clip);
+    }
+
+    /// <summary>
+    /// Measures the total wrapped text height in PDF points for <paramref name="text"/> inside <paramref name="maxWidth"/>
+    /// using a Standard 14 Type 1 font.
+    /// </summary>
+    public static double MeasureTextBoxHeight(
+        string text,
+        double maxWidth,
+        double fontSize,
+        PdfStandardFont font = PdfStandardFont.Helvetica,
+        double lineHeightMultiplier = 1.25)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ValidatePositive(maxWidth, nameof(maxWidth));
+        ValidatePositive(fontSize, nameof(fontSize));
+        ValidatePositive(lineHeightMultiplier, nameof(lineHeightMultiplier));
+
+        if (text.Length == 0)
+        {
+            return 0.0;
+        }
+
+        IReadOnlyList<string> lines = PdfTextWrapper.Wrap(text, maxWidth, fontSize, font);
+        return lines.Count * fontSize * lineHeightMultiplier;
+    }
+
+    /// <summary>
+    /// Measures the total wrapped text height in PDF points for <paramref name="text"/> inside <paramref name="maxWidth"/>
+    /// using a TrueType <see cref="PdfFont"/>.
+    /// </summary>
+    public static double MeasureTextBoxHeight(
+        string text,
+        double maxWidth,
+        double fontSize,
+        PdfFont font,
+        double lineHeightMultiplier = 1.25)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(font);
+        ValidatePositive(maxWidth, nameof(maxWidth));
+        ValidatePositive(fontSize, nameof(fontSize));
+        ValidatePositive(lineHeightMultiplier, nameof(lineHeightMultiplier));
+
+        if (text.Length == 0)
+        {
+            return 0.0;
+        }
+
+        IReadOnlyList<string> lines = PdfTextWrapper.Wrap(text, maxWidth, fontSize, font);
+        return lines.Count * fontSize * lineHeightMultiplier;
+    }
+
+    /// <summary>
+    /// Measures the total wrapped text height in PDF points for <paramref name="text"/> inside <paramref name="maxWidth"/>
+    /// using a fallback <paramref name="fontChain"/>.
+    /// </summary>
+    public static double MeasureTextBoxHeight(
+        string text,
+        double maxWidth,
+        double fontSize,
+        IReadOnlyList<PdfFont> fontChain,
+        double lineHeightMultiplier = 1.25)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(fontChain);
+        if (fontChain.Count == 0)
+        {
+            throw new ArgumentException("Font fallback chain must contain at least one font.", nameof(fontChain));
+        }
+
+        ValidatePositive(maxWidth, nameof(maxWidth));
+        ValidatePositive(fontSize, nameof(fontSize));
+        ValidatePositive(lineHeightMultiplier, nameof(lineHeightMultiplier));
+
+        if (text.Length == 0)
+        {
+            return 0.0;
+        }
+
+        IReadOnlyList<string> lines = PdfTextWrapper.Wrap(text, maxWidth, fontSize, fontChain);
+        return lines.Count * fontSize * lineHeightMultiplier;
+    }
+
+    /// <summary>
+    /// Measures the total wrapped text height in PDF points for <paramref name="text"/> inside <paramref name="maxWidth"/>
+    /// resolving fonts from <paramref name="fonts"/>.
+    /// </summary>
+    public static double MeasureTextBoxHeight(
+        string text,
+        double maxWidth,
+        double fontSize,
+        FontRegistry fonts,
+        string? fontFamily = null,
+        bool bold = false,
+        bool italic = false,
+        double lineHeightMultiplier = 1.25)
+    {
+        ArgumentNullException.ThrowIfNull(fonts);
+        IReadOnlyList<PdfFont> chain = fonts.ResolveChain(fontFamily, bold, italic);
+        return MeasureTextBoxHeight(text, maxWidth, fontSize, chain, lineHeightMultiplier);
+    }
+
+    /// <summary>
     /// Measures the advance width in PDF points of <paramref name="text"/> rendered with a Standard 14 Type 1 font.
     /// </summary>
     public static double MeasureTextWidth(
@@ -801,6 +1083,77 @@ public sealed class PdfPageCanvas
             _content.Append(dashPattern);
             _state = _state with { LineStyle = lineStyle };
         }
+    }
+
+    private double RenderWrappedLinesInBox(
+        IReadOnlyList<string> lines,
+        double x,
+        double y,
+        double width,
+        double height,
+        double fontSize,
+        double ascent,
+        double descent,
+        PdfTextAlignment horizontalAlignment,
+        PdfVerticalAlignment verticalAlignment,
+        double lineHeightMultiplier,
+        bool clip,
+        Action<string, double, double, double, PdfTextAlignment> drawLine)
+    {
+        double lineHeight = fontSize * lineHeightMultiplier;
+        double totalHeight = lines.Count * lineHeight;
+        double baselineOffset = Math.Clamp((lineHeight + ascent + descent) / 2.0, ascent * 0.7, Math.Max(ascent * 0.7, lineHeight - 0.1));
+
+        double startY = verticalAlignment switch
+        {
+            PdfVerticalAlignment.Top => y,
+            PdfVerticalAlignment.Middle => y + Math.Max(0.0, (height - totalHeight) / 2.0),
+            PdfVerticalAlignment.Bottom => y + Math.Max(0.0, height - totalHeight),
+            _ => throw new ArgumentOutOfRangeException(nameof(verticalAlignment), verticalAlignment, "Unsupported vertical alignment.")
+        };
+
+        void DrawAllLines()
+        {
+            double boxBottom = y + height;
+            for (int i = 0; i < lines.Count; i++)
+            {
+                string line = lines[i];
+                if (line.Length == 0)
+                {
+                    continue;
+                }
+
+                double lineTop = startY + (i * lineHeight);
+                if (clip && (lineTop + lineHeight < y || lineTop > boxBottom))
+                {
+                    continue;
+                }
+
+                double baselineY = lineTop + baselineOffset;
+                drawLine(line, x, baselineY, width, horizontalAlignment);
+            }
+        }
+
+        if (clip)
+        {
+            WithClip(x, y, width, height, _ => DrawAllLines());
+        }
+        else
+        {
+            DrawAllLines();
+        }
+
+        return totalHeight;
+    }
+
+    private static void ValidateTextBoxArgs(double x, double y, double width, double height, double fontSize, double lineHeightMultiplier)
+    {
+        ValidateCoordinate(x, nameof(x));
+        ValidateCoordinate(y, nameof(y));
+        ValidatePositive(width, nameof(width));
+        ValidatePositive(height, nameof(height));
+        ValidatePositive(fontSize, nameof(fontSize));
+        ValidatePositive(lineHeightMultiplier, nameof(lineHeightMultiplier));
     }
 
     private static void ValidateCoordinate(double value, string paramName)

@@ -213,6 +213,23 @@ internal sealed class StyleSheetInfo
                string.Equals(code.Trim(), "@", StringComparison.Ordinal);
     }
 
+    public void RegisterDynamicStyle(int styleIndex, int numFmtId, string? customFormatCode)
+    {
+        if (customFormatCode is not null)
+        {
+            _customNumberFormats[numFmtId] = customFormatCode;
+        }
+
+        while (_cellXfNumFmtIds.Count <= styleIndex)
+        {
+            _cellXfNumFmtIds.Add(0);
+            _cellXfIsDate.Add(false);
+        }
+
+        _cellXfNumFmtIds[styleIndex] = numFmtId;
+        _cellXfIsDate[styleIndex] = IsDateNumberFormatId(numFmtId);
+    }
+
     private bool IsDateNumberFormatId(int numFmtId)
     {
         if (IsBuiltInDateFormatId(numFmtId))
