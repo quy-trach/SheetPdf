@@ -8,13 +8,13 @@
 
     <!-- NuGet Package Metadata -->
     <PackageId>SheetPdf</PackageId>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Authors>Quy Doan</Authors>
     <Copyright>Copyright (c) 2026 Quy Doan</Copyright>
-    <Description>Zero-dependency pure C# (.NET 8 &amp; .NET 10) unified Excel (.xlsx) and PDF (ISO 32000) library with built-in TrueType (.ttf/.ttc) Unicode support.</Description>
-    <PackageReleaseNotes>Initial stable v1.0.0 release: pure C# OpenXML Excel engine, ISO 32000 PDF + TrueType Unicode subsetting engine, unified Excel-to-PDF bridge with in-memory formula evaluation, and enterprise benchmarks.</PackageReleaseNotes>
+    <Description>Pure C# (.NET 8 &amp; .NET 10) library for Excel (.xlsx) and PDF (ISO 32000) generation with TrueType (.ttf/.ttc) Unicode support and no external NuGet dependencies.</Description>
+    <PackageReleaseNotes>v1.1.0: Multi-targeting net8.0 + net10.0, streaming worksheet flush for large patched sheets, dynamic CellStyle and range styling, AutoFitColumns/AutoFitRows, PdfPageCanvas.DrawTextInBox, horizontal page breaks (&lt;rowBreaks&gt;), multi-row repeating template blocks ({{#Collection:pagebreak}}...{{/Collection}}), and license updated to MPL-2.0.</PackageReleaseNotes>
     <PackageTags>excel;xlsx;pdf;openxml;truetype;unicode;template;import;export;zero-dependency</PackageTags>
-    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageLicenseExpression>MPL-2.0</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageProjectUrl>https://github.com/quy-trach/SheetPdf</PackageProjectUrl>
     <RepositoryUrl>https://github.com/quy-trach/SheetPdf.git</RepositoryUrl>

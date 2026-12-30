@@ -14,6 +14,7 @@
 | **Phase 2** — Pure C# PDF + Unicode | `v0.2.0` | 3 weeks (+4d buffer) | Multilingual PDF (VI + Traditional CN + EN) renders & copies cleanly in Chrome, Adobe, Foxit; < 200 KB | Completed |
 | **Phase 3** — Unified Excel $\rightarrow$ PDF Bridge | `v0.3.0` | 2 weeks (+3d buffer) | Single API emits `.xlsx` & `.pdf`; PDF matches $\ge 90\%$ of Excel A4 Print Preview | Completed |
 | **Phase 4** — NuGet, CI & Migration | `v1.0.0` | 1.5 weeks | Win+Linux CI green, benchmarks published, production ASP.NET Core validation, NuGet release | Completed |
+| **Phase 5** — Enterprise Scale & Multi-Targeting | `v1.1.0` | 1 week | Streaming 783k-cell flush, dynamic `CellStyle` & AutoFit, `DrawTextInBox`, `<rowBreaks>`, multi-row block repeat, `net8.0;net10.0` dual-target `.nupkg` | Completed |
 
 ---
 
@@ -46,6 +47,11 @@
 - [x] **Step 4.1:** Automated 5,000-row & 32-thread concurrency/locale stress tests, 100k-row Excel & 20k-row PDF benchmark harness (`benchmarks/SheetPdf.Benchmarks`), PDF hot-path allocation optimization (-64% GC alloc / +37% speed), Win+Linux CI smoke & pack verification, international `README.md`, and `docs/ARCHITECTURE.md`.
 - [x] **Step 4.2:** Real-world ASP.NET Core production validation across 16 enterprise templates (replaced commercial Excel/PDF engine, removed startup warmup & `SemaphoreSlim(3)` lock, added `PdfExportOptions.SheetIndex` & `WrapOverflowingCells` from live visual audit).
 - [x] **Step 4.3:** Bump package version to `1.0.0`, author `CHANGELOG.md`, verify `SheetPdf.1.0.0.nupkg`, and tag `v1.0.0`.
+
+### Phase 5 — Enterprise Throughput, Layout & `.NET 8` Multi-Targeting (`v1.1.0`)
+- [x] **Step 5.1 (Dynamic Excel Styling, AutoFit & Streaming Flush):** Added `CellStyle`, `DynamicStyleComposer`, `WorksheetPatchBuffer`, `WorksheetAutoFitter`, `WorksheetStreamingSerializer`, compiled `DataBinder` getters, `TemplateRowPlan`, and streaming `SharedStringTable` (783,174 dynamic cells in 554 ms); deep-audited and hardened in `5.1.1`.
+- [x] **Step 5.2 (PDF Text Boxes, Page Breaks, Multi-Row Blocks & `.NET 8`):** Added `PdfPageCanvas.DrawTextInBox`/`MeasureTextBoxHeight`, `AddHorizontalPageBreak`/`<rowBreaks>` + PDF pagination support, `MultiRowBlockRepeater` (`{{#Collection[:pagebreak]}}...{{/Collection}}`), and `net8.0;net10.0` multi-targeting; deep-audited and hardened in `5.2.1` (169 tests passing on both `.NET 8` and `.NET 10`).
+- [x] **Step 5.3 (Release `v1.1.0`):** Bump version to `1.1.0`, update `README.md`, `CHANGELOG.md`, `docs/PLAN.md`, verify dual-target `SheetPdf.1.1.0.nupkg`, and tag `v1.1.0`.
 
 ---
 
@@ -104,5 +110,8 @@ If a phase exceeds its allocated buffer (3–4 days), **do not slip indefinitely
 | Excel 3-mode color resolver (`rgb`, `theme+tint` HSL, 64-color `indexed`), full `styles.xml` reader, and `numFmt` display formatter | `src/SheetPdf/Bridge/ExcelThemeColors.cs`, `ExcelStyleModels.cs`, `ExcelStyleSheet.cs`, `ExcelValueFormatter.cs` |
 | Public `PdfExportOptions`, worksheet grid/PageSetup/drawing geometry model, and multi-page Excel-to-PDF renderer | `src/SheetPdf/Bridge/PdfExportOptions.cs`, `ExcelWorksheetModel.cs`, `ExcelWorksheetPdfRenderer.cs` |
 | In-memory Excel formula evaluator (`SUM`/`COUNT`/`AVERAGE`/`ROUND`/`IF`/arithmetic/cross-sheet) and public `ExcelToPdfConverter` | `src/SheetPdf/Bridge/ExcelFormulaEvaluator.cs`, `ExcelToPdfConverter.cs` |
+| Dynamic Excel cell styling, single-source `styles.xml` composer, DOM-free patch buffer, AutoFit & streaming XML serializer | `src/SheetPdf/Template/CellStyle.cs`, `DynamicStyleComposer.cs`, `WorksheetPatchBuffer.cs`, `WorksheetAutoFitter.cs`, `WorksheetStreamingSerializer.cs` |
+| Multi-row repeating template block expander (`{{#Collection[:pagebreak]}}...{{/Collection}}`) | `src/SheetPdf/Template/MultiRowBlockRepeater.cs` |
 | Stress, 32-thread concurrency, and `vi-VN` culture-invariance test suite | `tests/SheetPdf.Tests/StressAndConcurrencyTests.cs` |
+| Dynamic Excel style/AutoFit/streaming and PDF text-box/page-break/multi-block test suites | `tests/SheetPdf.Tests/DynamicExcelFeaturesTests.cs`, `PdfTextBoxAndMultiBlockTests.cs` |
 | Zero-dependency enterprise benchmark runner (up to 100k Excel / 20k PDF rows) | `benchmarks/SheetPdf.Benchmarks/Program.cs` |

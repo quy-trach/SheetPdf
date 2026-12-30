@@ -1,10 +1,10 @@
 # SheetPdf
 
-**Zero-dependency, pure C# (.NET 10) unified Excel (`.xlsx`) and PDF (`ISO 32000`) library — MIT Licensed.**
+**A pure C# (`.NET 8 LTS` & `.NET 10`) library for reading/writing Excel (`.xlsx`) and generating PDF (`ISO 32000`) with no external NuGet dependencies — licensed under `MPL-2.0`.**
 
-SheetPdf is a self-contained document engine built strictly on the .NET 10 Base Class Library (`ZipArchive`, `System.Xml.Linq`, `ZLibStream`, `BinaryPrimitives`, `Span<T>`). It requires no `SkiaSharp`, no `libgdiplus`, no native C/C++ binaries, and no headless browser or LibreOffice containers — running identically across Windows, Linux Alpine Docker, macOS, and serverless environments.
+SheetPdf is built directly on the .NET Base Class Library (`ZipArchive`, `System.Xml.Linq`, `XmlWriter`, `ZLibStream`, `BinaryPrimitives`, `Span<T>`). It does not depend on `SkiaSharp`, `libgdiplus`, native binaries, headless browsers, or LibreOffice, so it runs consistently on Windows, Linux (including Alpine containers), and macOS.
 
-> **Version:** `v1.0.0` — Production-ready `.NET 10` release verified with 138 automated tests (including 5,000-row & 32-thread concurrency suites), 100,000-row benchmarks, and real-world ASP.NET Core migration. See [`CHANGELOG.md`](CHANGELOG.md) and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+> **Version:** `v1.1.0` — Multi-targeted for `.NET 8 LTS` and `.NET 10`, covered by 169 automated tests per target framework (338 total test runs). Includes dynamic cell styling, column/row AutoFit, streaming flush for large patched sheets, wrapped/clipped PDF text boxes, horizontal page breaks, and multi-row repeating template blocks. See [`CHANGELOG.md`](CHANGELOG.md) and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ---
 
@@ -18,14 +18,16 @@ dotnet add package SheetPdf
 
 ## Key Capabilities
 
-- **Zero External Dependencies:** `SheetPdf.dll` references only `System.*` BCL assemblies (verified automatically by `ArchitectureTests` on every build).
-- **Unified 2-in-1 Template Pipeline:** Design one `.xlsx` business template in Microsoft Excel, bind a single .NET model, and emit both **`.xlsx`** (live formulas intact, zero Repair warnings) and **`.pdf`** (matching A4 print preview with in-memory formula evaluation).
-- **Standalone Excel-to-PDF Conversion:** Convert existing `.xlsx` files, streams, or byte arrays directly to print-ready PDF (`styles.xml`, `theme1.xml` + HSL tint, 64-color legacy palette, `numFmt`, merged cells, borders, wrapped row auto-expansion, `drawing1.xml` images, `FitToPagesWide`, repeating `Print_Titles`, native headers/footers).
-- **Multilingual TrueType (`.ttf` / `.ttc`) PDF Engine:** Native Big-Endian TrueType parser with Unicode NFC normalization, `/Type0` + `/CIDFontType2` + `/ToUnicode` CMap (lossless Vietnamese, Traditional/Simplified Chinese, and European copy-paste), per-character font fallback, and recursive composite glyph subsetting.
-- **Enterprise Excel Import & Code-First Export:**
-  - `ExcelImporter.Read<T>`: Multi-row headers (`HeaderRow`, `DataStartRow`), template header validation, leading-zero preservation, dual Excel serial / text date parsing, and structured per-cell `ImportResult<T>.Errors`.
-  - `ExcelExporter.Write<T>` & `WriteSheets`: One-line code-first `.xlsx` generation with CJK/Vietnamese column auto-fit, styled headers, freeze pane, and AutoFilter.
-- **Thread-Safe & Zero Warmup:** Compile templates once into immutable `CompiledSheetTemplate` blueprints and share a thread-safe `FontRegistry` across concurrent HTTP requests without synchronization locks.
+- **No External NuGet Dependencies (`.NET 8` & `.NET 10`):** Multi-targeted `net8.0;net10.0` package referencing only `System.*` BCL assemblies (checked by `ArchitectureTests` on each build).
+- **Single Template -> `.xlsx` & `.pdf`:** Start from an `.xlsx` template created in Excel, bind a .NET object or dictionary, and output `.xlsx` (with live formulas preserved) and/or `.pdf` (using the sheet layout and a built-in formula subset).
+- **Multi-Row Repeating Blocks & Page Breaks:** Repeat multi-row sections using `{{#Records}}` or `{{#Records:pagebreak}}` ... `{{/Records}}` (supporting nested single-row tables, merges, formulas, `Print_Area`, hyperlinks, and drawing anchors), or insert explicit `<rowBreaks>` via `AddHorizontalPageBreak(afterRow)`.
+- **Dynamic Styling, AutoFit & Streaming Flush:** Apply dynamic `SetCell`, `SetCellStyle`, `SetRangeStyle` (`CellStyle`), `AutoFitColumns`, and `AutoFitRows` buffered in memory and flushed through `XmlWriter` without building DOM nodes for patched cells.
+- **Direct `.xlsx` -> `.pdf` Conversion:** Render existing `.xlsx` files, streams, or byte arrays to PDF (`styles.xml`, `theme1.xml` + HSL tint, legacy indexed palette, `numFmt`, merged cells, borders, wrapped rows, `drawing1.xml` images, manual `<rowBreaks>`, `FitToPagesWide`, repeating `Print_Titles`, headers/footers).
+- **TrueType (`.ttf` / `.ttc`) Unicode PDF Support:** Built-in Big-Endian TrueType parser with Unicode NFC normalization, `/Type0` + `/CIDFontType2` + `/ToUnicode` CMap (for Vietnamese, Traditional/Simplified Chinese, and Latin text copy-paste), fallback font chains, composite glyph subsetting, and `PdfPageCanvas.DrawTextInBox` / `MeasureTextBoxHeight`.
+- **Excel Import & Code-First Export:**
+  - `ExcelImporter.Read<T>`: Configurable `HeaderRow` / `DataStartRow`, template header validation, leading-zero preservation, Excel serial & text date parsing, and per-cell `ImportResult<T>.Errors`.
+  - `ExcelExporter.Write<T>` & `WriteSheets`: Code-first `.xlsx` generation with CJK/Vietnamese column auto-fit, styled headers, freeze pane, and AutoFilter.
+- **Thread-Safe Templates & Fonts:** Compiled templates (`CompiledSheetTemplate`) are immutable and `FontRegistry` is safe to share across concurrent requests.
 
 ---
 
@@ -109,7 +111,65 @@ if (!result.IsValid)
 }
 ```
 
-### 5. Linux / Alpine Docker Font Configuration
+### 5. Dynamic Cell Styling, AutoFit & Horizontal Page Breaks (`v1.1.0`)
+
+```csharp
+using SheetPdf;
+
+CellStyle headerStyle = new CellStyle
+{
+    Bold = true,
+    BackgroundColor = PdfColor.FromRgb(226, 239, 218),
+    VerticalAlignment = CellVerticalAlignment.Center
+}.WithAllBorders(CellBorderStyle.Thin);
+
+CellStyle amountStyle = new CellStyle { NumberFormat = "#,##0" };
+
+RenderedWorkbook report = SheetTemplate.Render("templates/summary.xlsx", model)
+    .SetCell(4, 12, "Overtime Hours", headerStyle)
+    .SetCell(5, 12, 125_000m, amountStyle)
+    .SetRangeStyle("L4:Z4", headerStyle)
+    .AddHorizontalPageBreak(afterRow: 40)
+    .AutoFitColumns(minWidth: 10, maxWidth: 60)
+    .AutoFitRows();
+
+report.ToExcel("out/summary.xlsx");
+```
+
+### 6. Wrapped & Clipped PDF Text Boxes (`DrawTextInBox`, `v1.1.0`)
+
+```csharp
+using SheetPdf;
+
+FontRegistry fonts = new FontRegistry().UseSystemFonts();
+PdfDocument doc = PdfDocument.Create(pdf =>
+{
+    PdfPageCanvas page = pdf.AddPage(PaperSize.A4, PageOrientation.Portrait);
+    double requiredHeight = PdfPageCanvas.MeasureTextBoxHeight(longText, maxWidth: 180, fontSize: 10, fonts: fonts);
+
+    page.DrawRectangle(40, 40, 180, requiredHeight + 8, fillColor: null, strokeColor: PdfColor.Black);
+    page.DrawTextInBox(
+        longText,
+        x: 44, y: 44, width: 172, height: requiredHeight,
+        fontSize: 10, fonts: fonts,
+        horizontalAlignment: PdfTextAlignment.Left,
+        verticalAlignment: PdfVerticalAlignment.Middle,
+        clip: true);
+});
+doc.Save("out/boxed.pdf");
+```
+
+### 7. Multi-Row Repeating Form Blocks (`{{#Collection:pagebreak}}`, `v1.1.0`)
+
+Wrap any multi-row form layout in an `.xlsx` template between `{{#Records:pagebreak}}` and `{{/Records}}` (nested single-row tables such as `{{Details.Amount}}` and `=SUM(...)` totals inside each block are supported automatically):
+
+```csharp
+RenderedWorkbook forms = SheetTemplate.Render("templates/approval_form.xlsx", new { Records = employees });
+forms.ToExcel("out/approval_forms.xlsx"); // Each employee form gets its own page break
+forms.ToPdf("out/approval_forms.pdf", new PdfExportOptions { Fonts = fonts, FitToPagesWide = true });
+```
+
+### 8. Linux / Alpine Docker Font Configuration
 
 Minimal Linux containers typically ship without system TrueType fonts. Bundle Noto (or your corporate `.ttf`/`.ttc`) fonts with your application and register them once at startup:
 
@@ -155,18 +215,26 @@ Measured in `Release` mode via `dotnet run --project benchmarks/SheetPdf.Benchma
 | 50,000 | 1,469 ms | 1.53 MB | — | — | — | — |
 | 100,000 | 1,880 ms | 3.04 MB | — | — | — | — |
 
+### Dynamic Wide-Table Streaming Benchmark (`v1.1.0`, `WorksheetPatchBuffer` + `WorksheetStreamingSerializer`)
+
+| Workload | Total Cells | Total Time (Build + Styles + AutoFit + `.xlsx` Zip) | `.xlsx` Size | Allocated |
+|---|---:|---:|---:|---:|
+| 9,000 rows × 87 columns (dynamic headers, colors, borders, `#,##0` & `#,##0.00000` formats, `AutoFitColumns`) | 783,174 | **554 ms** | 5.62 MB | 350.77 MB |
+
 ---
 
-## Scope Firewall
+## Scope & Limitations
 
-SheetPdf focuses strictly on the core 80% of enterprise business documents (invoices, statements, bilingual reports, data exports, structured uploads) to keep the binary lightweight (~212 KB `.nupkg`) and maintainable:
+SheetPdf aims to cover common business document workflows (invoices, payroll/approval forms, tabular reports, and structured Excel imports) while keeping the package small (~494 KB dual-target `.nupkg`) and easy to maintain. It does **not** try to replace full spreadsheet engines or full-featured PDF design suites:
 
-| Supported in `v1.0` | Deferred / Out of Scope |
+| Supported in `v1.1` | Not Currently Supported / Planned Later |
 |---|---|
-| `.xlsx` templates (`{{Field\|fmt}}`, `&=SmartMarkers`, Rich Text, 1-row table repeat, formula/merge/drawing shifting) | Multi-row block repeat (`{{#Items}}...{{/Items}}`, planned `v1.1+`) |
-| TrueType `.ttf` & `.ttc` Unicode, NFC, fallback chains, recursive glyph subsetting, JPEG & PNG (`/SMask`) | OpenType CFF (`.otf` / `OTTO`, planned `v1.2+`) |
-| In-memory formula evaluator (`SUM`, `COUNT`, `COUNTA`, `AVERAGE`, `MIN`, `MAX`, `PRODUCT`, `SUBTOTAL`, `ROUND`/`UP`/`DOWN`, `ABS`, `INT`, `MOD`, `IF`, `IFERROR`, cross-sheet refs) | Full Excel formula engine (`VLOOKUP`, `XLOOKUP`, array formulas) |
-| Full `styles.xml` + `theme1.xml` colors, borders, alignments, `numFmt`, `PageSetup`, `Print_Titles`, headers/footers | Charts, PivotTables, Conditional Formatting PDF rules, rotated cell text, VBA `.xlsm`, legacy binary `.xls` |
+| `.xlsx` templates (`{{Field\|fmt}}`, `&=SmartMarkers`, Rich Text, 1-row table repeat, multi-row block repeat `{{#Collection[:pagebreak]}}...{{/Collection}}`, dynamic `CellStyle`, `AutoFitColumns`/`AutoFitRows`, `<rowBreaks>`, formula/merge/drawing/hyperlink shifting) | OpenType CFF (`.otf` / `OTTO`, planned `v1.2+`) |
+| TrueType `.ttf` & `.ttc` Unicode, NFC, fallback chains, recursive glyph subsetting, JPEG & PNG (`/SMask`), `DrawTextInBox` wrapped/clipped text boxes | Full Excel formula engine (`VLOOKUP`, `SUMIFS`, `XLOOKUP`, array formulas — additional common functions planned for `v1.2+`) |
+| In-memory formula evaluator for direct PDF export (`SUM`, `COUNT`, `COUNTA`, `AVERAGE`, `MIN`, `MAX`, `PRODUCT`, `SUBTOTAL`, `ROUND`/`UP`/`DOWN`, `ABS`, `INT`, `MOD`, `IF`, `IFERROR`, cross-sheet refs) | Charts, PivotTables, Conditional Formatting PDF rules, rotated cell text, VBA `.xlsm`, legacy binary `.xls` |
+| `styles.xml` + `theme1.xml` colors, borders, alignments, `numFmt`, `PageSetup`, manual `<rowBreaks>`, `Print_Titles`, headers/footers | Multi-threaded PDF page compression & streaming `TableRowRepeater` (planned `v1.2+`) |
+
+> **Note on Excel formulas outside the 16 built-in functions:** When exporting to **`.xlsx`**, all Excel formulas remain intact and Microsoft Excel calculates them normally on open (`fullCalcOnLoad="1"`). When converting directly to **`.pdf`** without Excel, SheetPdf falls back to any existing cached `<v>` value saved in the file; for newly bound data that requires unsupported functions (e.g., `VLOOKUP` or `SUMIFS`), compute the value in C# and bind it via `{{Field}}`.
 
 ---
 
@@ -195,4 +263,4 @@ dotnet run --project benchmarks/SheetPdf.Benchmarks -c Release -- --quick
 
 ## License
 
-Released under the [MIT License](LICENSE).
+Released under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE) starting from `v1.1.0` (`v1.0.0` was released under MIT). You can freely use SheetPdf in open-source or closed-source commercial applications; if you modify SheetPdf's own source files, those file-level modifications must be shared under MPL-2.0.

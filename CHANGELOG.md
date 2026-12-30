@@ -6,6 +6,40 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.1.0] - 2026-12-30
+
+Multi-targeting `.NET 8 LTS` and `.NET 10`, dynamic Excel styling and AutoFit, streaming flush for large patched sheets, wrapped PDF text boxes, horizontal page breaks, multi-row repeating template blocks, and license update to `MPL-2.0` — still pure C# with no external dependencies.
+
+### Changed
+
+- **License updated to `MPL-2.0`:** Starting with `v1.1.0`, SheetPdf is licensed under the Mozilla Public License 2.0 (`v1.0.0` remains MIT). Closed-source and commercial applications can continue referencing the NuGet package normally, while modifications to SheetPdf source files must be shared under `MPL-2.0`.
+
+### Added
+
+- **Multi-Targeting `.NET 8 LTS` & `.NET 10` (`net8.0;net10.0`)**
+  - Single NuGet package shipping `lib/net8.0` and `lib/net10.0` assemblies, with CI running the test suite on both runtimes.
+- **Dynamic Excel Styling & AutoFit (`CellStyle`, `DynamicStyleComposer`, `WorksheetAutoFitter`)**
+  - Added fluent `RenderedWorkbook` APIs: `SetCell(row, col, value, style)`, `SetCell(CellAddress, value, style)`, `SetCell(sheetName, cellAddress, value, style)`, `SetCellStyle(...)`, `SetRangeStyle(...)`, `SetColumnWidth(...)`, `SetRowHeight(...)`, `AutoFitColumns(...)`, and `AutoFitRows(...)`.
+  - Single-source `xl/styles.xml` composer deduplicating fonts, fills, borders, custom number formats, and `cellXfs` while inheriting unspecified attributes from template styles.
+- **Streaming Worksheet Flush (`WorksheetPatchBuffer`, `WorksheetStreamingSerializer`)**
+  - Buffered cell edits, dynamic styles, column widths, row heights, and page breaks flush directly through a streaming `XmlWriter` without building `XDocument` DOM nodes for patched cells.
+  - Added compiled expression getters in `DataBinder`, pre-parsed `TemplateRowPlan` in `TableRowRepeater`, cached column address lookup in `CellAddress`, streaming `SharedStringTable` serialization, and configurable `TemplateOptions.CompressionLevel` (default `CompressionLevel.Fastest`).
+  - Synthetic 9,000 × 87 (783,174 cells) dynamic report benchmark completes in 554 ms (5.62 MB `.xlsx`).
+- **Wrapped & Clipped PDF Text Boxes (`PdfPageCanvas.DrawTextInBox`, `MeasureTextBoxHeight`)**
+  - Glyph-accurate word and long-token/CJK wrapping, horizontal & vertical alignment (`PdfVerticalAlignment`), and optional PDF rectangular clipping (`re W n`) across Standard-14, single TrueType, fallback chain, and `FontRegistry` overloads.
+- **Horizontal Page Breaks (`AddHorizontalPageBreak`, `<rowBreaks>`)**
+  - Emits valid OOXML `<rowBreaks>` in schema order, shifts existing manual page breaks during row expansion, and honors `<rowBreaks>` in `ExcelWorksheetPdfRenderer` pagination.
+- **Multi-Row Repeating Form Blocks (`MultiRowBlockRepeater`)**
+  - Expands `{{#Collection}}` and `{{#Collection:pagebreak}}` ... `{{/Collection}}` blocks with nested single-row repeating tables, cloned merges, per-block formula & `Print_Area` updates, downstream range shifting (`<autoFilter>`, `<conditionalFormatting>`, `<dataValidations>`, `<hyperlinks>`, `<drawing>`), and cross-sheet formula shifting by exact net delta.
+
+### Fixed
+
+- Hardened `AutoFitColumns`/`AutoFitRows` style inheritance for overwritten XML cells, `BorderColor`-only recoloring, XML 1.0 control-character sanitization in `SharedStringTable`, `<col min="1" max="16384">` span lookups beyond column 512, and `ReplaceText` consistency with buffered cell patches.
+- Hardened `MultiRowBlockRepeater` to continue scanning subsequent blocks after a missing block under `MissingPropertyBehavior.KeepPlaceholder` and to honor `MissingPropertyBehavior` on missing nested table collections.
+- Isolated per-TFM test visual-check output directories (`net8.0` vs `net10.0`) to eliminate parallel multi-target test file locking in CI.
+
+---
+
 ## [1.0.0] - 2026-12-28
 
 First stable release of **SheetPdf** — a 100% pure C# (`.NET 10`), zero-dependency unified Excel (`.xlsx`) and PDF (`ISO 32000`) engine licensed under MIT.
