@@ -273,7 +273,7 @@ public sealed class PdfSkeletonTests
     public void VisualCheck_GeneratesTwoPageEnterpriseSkeletonPdfForBrowserInspection()
     {
         string repoRoot = FindRepoRoot();
-        string outputPath = Path.Combine(repoRoot, "artifacts", "visual-check", "step2_1_skeleton_a4.pdf");
+        string outputPath = TestPaths.GetVisualCheckPath(repoRoot, "step2_1_skeleton_a4.pdf");
 
         var doc = PdfDocument.Create(pdf =>
         {

@@ -223,7 +223,7 @@ public sealed class FontFallbackAndSubsettingTests
             .SetFallbackOrder("Arial", "Microsoft JhengHei");
 
         string repoRoot = FindRepoRoot();
-        string outputPath = Path.Combine(repoRoot, "artifacts", "visual-check", "step2_3_fallback_subset.pdf");
+        string outputPath = TestPaths.GetVisualCheckPath(repoRoot, "step2_3_fallback_subset.pdf");
 
         var doc = PdfDocument.Create(pdf =>
         {

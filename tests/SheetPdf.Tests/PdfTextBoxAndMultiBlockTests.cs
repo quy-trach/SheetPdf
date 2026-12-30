@@ -401,6 +401,239 @@ public sealed class PdfTextBoxAndMultiBlockTests
         Assert.Equal(3, pdf.Pages.Count);
     }
 
+    [Fact]
+    public void MultiRowBlockRepeater_KeepPlaceholderOnMissingFirstBlock_StillExpandsSubsequentBlock()
+    {
+        byte[] template = BuildMinimalWorkbook(
+            sheetXml: """
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <dimension ref="A1:A6"/>
+                  <sheetData>
+                    <row r="1"><c r="A1" t="inlineStr"><is><t>{{#MissingBlock}}</t></is></c></row>
+                    <row r="2"><c r="A2" t="inlineStr"><is><t>{{Nope}}</t></is></c></row>
+                    <row r="3"><c r="A3" t="inlineStr"><is><t>{{/MissingBlock}}</t></is></c></row>
+                    <row r="4"><c r="A4" t="inlineStr"><is><t>{{#RealBlocks}}</t></is></c></row>
+                    <row r="5"><c r="A5" t="inlineStr"><is><t>{{Title}}</t></is></c></row>
+                    <row r="6"><c r="A6" t="inlineStr"><is><t>{{/RealBlocks}}</t></is></c></row>
+                  </sheetData>
+                </worksheet>
+                """);
+
+        byte[] outBytes = SheetTemplate.Render(
+            template,
+            new { RealBlocks = new[] { new { Title = "First" }, new { Title = "Second" } } },
+            new TemplateOptions { MissingPropertyBehavior = MissingPropertyBehavior.KeepPlaceholder }).ToExcelBytes();
+
+        XlsxPackage pkg = XlsxPackage.Load(outBytes);
+        WorkbookStructure wb = WorkbookStructure.Load(pkg);
+        XDocument doc = pkg.LoadPartXml(wb.GetWorksheet().PartPath)!;
+        XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(doc.Root!);
+
+        Assert.Equal("{{#MissingBlock}}", GetCellString(doc, ns, "A1", wb.SharedStrings));
+        Assert.Equal("First", GetCellString(doc, ns, "A4", wb.SharedStrings));
+        Assert.Equal("Second", GetCellString(doc, ns, "A5", wb.SharedStrings));
+    }
+
+    [Fact]
+    public void MultiRowBlockRepeater_ShiftsDownstreamHyperlinksConditionalFormattingAndDrawings()
+    {
+        using MemoryStream ms = new();
+        using (ZipArchive zip = new(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            WriteZipEntry(zip, "[Content_Types].xml", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                  <Default Extension="xml" ContentType="application/xml"/>
+                  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+                  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                  <Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>
+                </Types>
+                """);
+            WriteZipEntry(zip, "_rels/.rels", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+                </Relationships>
+                """);
+            WriteZipEntry(zip, "xl/workbook.xml", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                  <sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>
+                </workbook>
+                """);
+            WriteZipEntry(zip, "xl/_rels/workbook.xml.rels", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+                </Relationships>
+                """);
+            WriteZipEntry(zip, "xl/worksheets/_rels/sheet1.xml.rels", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>
+                  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com" TargetMode="External"/>
+                </Relationships>
+                """);
+            WriteZipEntry(zip, "xl/drawings/drawing1.xml", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing">
+                  <xdr:twoCellAnchor>
+                    <xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>5</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+                    <xdr:to><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>7</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>
+                  </xdr:twoCellAnchor>
+                </xdr:wsDr>
+                """);
+            WriteZipEntry(zip, "xl/worksheets/sheet1.xml", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                  <dimension ref="A1:A6"/>
+                  <sheetData>
+                    <row r="1"><c r="A1" t="inlineStr"><is><t>{{#Blocks}}</t></is></c></row>
+                    <row r="2"><c r="A2" t="inlineStr"><is><t>{{Name}}</t></is></c></row>
+                    <row r="3"><c r="A3" t="inlineStr"><is><t>{{Code}}</t></is></c></row>
+                    <row r="4"><c r="A4" t="inlineStr"><is><t>{{/Blocks}}</t></is></c></row>
+                    <row r="6"><c r="A6" t="inlineStr"><is><t>Footer Link</t></is></c></row>
+                  </sheetData>
+                  <conditionalFormatting sqref="A6:B6"/>
+                  <hyperlinks><hyperlink ref="A6" r:id="rId2"/></hyperlinks>
+                  <drawing r:id="rId1"/>
+                </worksheet>
+                """);
+        }
+
+        // 3 blocks x 2 rows = 6 rows (original 4 rows -> netDelta = +2). Row 6 shifts to row 8; 0-based drawing row 5->7, 7->9.
+        byte[] outBytes = SheetTemplate.Render(ms.ToArray(), new
+        {
+            Blocks = new[]
+            {
+                new { Name = "A", Code = "1" },
+                new { Name = "B", Code = "2" },
+                new { Name = "C", Code = "3" }
+            }
+        }).ToExcelBytes();
+
+        XlsxPackage pkg = XlsxPackage.Load(outBytes);
+        XDocument sheetDoc = pkg.LoadPartXml("xl/worksheets/sheet1.xml")!;
+        XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(sheetDoc.Root!);
+        Assert.Equal("A8:B8", sheetDoc.Root!.Element(ns + "conditionalFormatting")!.Attribute("sqref")!.Value);
+        Assert.Equal("A8", sheetDoc.Root!.Element(ns + "hyperlinks")!.Element(ns + "hyperlink")!.Attribute("ref")!.Value);
+
+        XDocument drawDoc = pkg.LoadPartXml("xl/drawings/drawing1.xml")!;
+        XNamespace xdr = drawDoc.Root!.Name.Namespace;
+        XElement anchor = drawDoc.Root!.Element(xdr + "twoCellAnchor")!;
+        Assert.Equal("7", anchor.Element(xdr + "from")!.Element(xdr + "row")!.Value);
+        Assert.Equal("9", anchor.Element(xdr + "to")!.Element(xdr + "row")!.Value);
+    }
+
+    [Fact]
+    public void MultiRowBlockRepeater_UpdatesCrossSheetFormulasByExactNetDelta()
+    {
+        using MemoryStream ms = new();
+        using (ZipArchive zip = new(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            WriteZipEntry(zip, "[Content_Types].xml", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                  <Default Extension="xml" ContentType="application/xml"/>
+                  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+                  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                  <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                </Types>
+                """);
+            WriteZipEntry(zip, "_rels/.rels", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+                </Relationships>
+                """);
+            WriteZipEntry(zip, "xl/workbook.xml", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                  <sheets>
+                    <sheet name="Forms" sheetId="1" r:id="rId1"/>
+                    <sheet name="Summary" sheetId="2" r:id="rId2"/>
+                  </sheets>
+                </workbook>
+                """);
+            WriteZipEntry(zip, "xl/_rels/workbook.xml.rels", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+                  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+                </Relationships>
+                """);
+            // Forms: rows 1..5 (3 body rows + 2 markers = 5 rows), Footer value at B6=999
+            // 3 items x 3 body rows = 9 rows -> netDelta = 9 - 5 = +4 -> Footer moves from B6 to B10!
+            WriteZipEntry(zip, "xl/worksheets/sheet1.xml", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <dimension ref="A1:B6"/>
+                  <sheetData>
+                    <row r="1"><c r="A1" t="inlineStr"><is><t>{{#Blocks}}</t></is></c></row>
+                    <row r="2"><c r="A2" t="inlineStr"><is><t>{{Name}}</t></is></c></row>
+                    <row r="3"><c r="A3" t="inlineStr"><is><t>Mid</t></is></c></row>
+                    <row r="4"><c r="A4" t="inlineStr"><is><t>End</t></is></c></row>
+                    <row r="5"><c r="A5" t="inlineStr"><is><t>{{/Blocks}}</t></is></c></row>
+                    <row r="6"><c r="A6" t="inlineStr"><is><t>Footer</t></is></c><c r="B6"><v>999</v></c></row>
+                  </sheetData>
+                </worksheet>
+                """);
+            WriteZipEntry(zip, "xl/worksheets/sheet2.xml", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <dimension ref="A1:A1"/>
+                  <sheetData>
+                    <row r="1"><c r="A1"><f>Forms!B6</f></c></row>
+                  </sheetData>
+                </worksheet>
+                """);
+        }
+
+        byte[] outBytes = SheetTemplate.Render(ms.ToArray(), new
+        {
+            Blocks = new[] { new { Name = "R1" }, new { Name = "R2" }, new { Name = "R3" } }
+        }).ToExcelBytes();
+
+        XlsxPackage pkg = XlsxPackage.Load(outBytes);
+        XDocument summaryDoc = pkg.LoadPartXml("xl/worksheets/sheet2.xml")!;
+        XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(summaryDoc.Root!);
+
+        // Must shift by exact netDelta (+4): Forms!B6 -> Forms!B10 (NOT itemCount - 1 = +2 -> Forms!B8!)
+        Assert.Equal("Forms!B10", GetCellFormula(summaryDoc, ns, "A1"));
+    }
+
+    [Fact]
+    public void MultiRowBlockRepeater_InnerTableMissingCollection_RespectsMissingPropertyBehavior()
+    {
+        byte[] template = BuildMinimalWorkbook(
+            sheetXml: """
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <dimension ref="A1:A4"/>
+                  <sheetData>
+                    <row r="1"><c r="A1" t="inlineStr"><is><t>{{#Blocks}}</t></is></c></row>
+                    <row r="2"><c r="A2" t="inlineStr"><is><t>{{Name}}</t></is></c></row>
+                    <row r="3"><c r="A3" t="inlineStr"><is><t>{{MissingDetails.$index}}</t></is></c></row>
+                    <row r="4"><c r="A4" t="inlineStr"><is><t>{{/Blocks}}</t></is></c></row>
+                  </sheetData>
+                </worksheet>
+                """);
+
+        var model = new { Blocks = new[] { new { Name = "Item1" } } };
+
+        Assert.Throws<TemplateBindingException>(() =>
+            SheetTemplate.Render(template, model, new TemplateOptions { MissingPropertyBehavior = MissingPropertyBehavior.Throw }));
+
+        byte[] keptBytes = SheetTemplate.Render(template, model, new TemplateOptions { MissingPropertyBehavior = MissingPropertyBehavior.KeepPlaceholder }).ToExcelBytes();
+        XlsxPackage pkg = XlsxPackage.Load(keptBytes);
+        WorkbookStructure wb = WorkbookStructure.Load(pkg);
+        XDocument doc = pkg.LoadPartXml(wb.GetWorksheet().PartPath)!;
+        XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(doc.Root!);
+        Assert.Equal("Item1", GetCellString(doc, ns, "A1", wb.SharedStrings));
+        Assert.Equal("{{MissingDetails.$index}}", GetCellString(doc, ns, "A2", wb.SharedStrings));
+    }
+
     private static string GetCellString(XDocument doc, XNamespace ns, string cellRef, SharedStringTable sst)
     {
         XElement? cell = FindCell(doc, ns, cellRef);

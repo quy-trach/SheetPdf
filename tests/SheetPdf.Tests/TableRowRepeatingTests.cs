@@ -73,7 +73,7 @@ public sealed class TableRowRepeatingTests
             Items = items
         };
 
-        string outPath = Path.Combine(GetRepoRoot(), "artifacts", "visual-check", "step1_3_invoice_full_table.xlsx");
+        string outPath = TestPaths.GetVisualCheckPath(GetRepoRoot(), "step1_3_invoice_full_table.xlsx");
         SheetTemplate.Render(GetGoldenPath("01_invoice_vat.xlsx"), model, options).ToExcel(outPath);
 
         XlsxPackage pkg = XlsxPackage.Load(outPath);
@@ -169,7 +169,7 @@ public sealed class TableRowRepeatingTests
             Items = rows
         };
 
-        string outPath = Path.Combine(GetRepoRoot(), "artifacts", "visual-check", "step1_3_report_100_rows.xlsx");
+        string outPath = TestPaths.GetVisualCheckPath(GetRepoRoot(), "step1_3_report_100_rows.xlsx");
         SheetTemplate.Render(GetGoldenPath("02_report_multipage.xlsx"), reportModel)
             .SetCell("B2", "HQ-01")
             .ReplaceText("YYYY/MM", "2026/12")
@@ -592,7 +592,7 @@ public sealed class TableRowRepeatingTests
             MissingPropertyBehavior = MissingPropertyBehavior.Throw
         };
 
-        string outPath = Path.Combine(GetRepoRoot(), "artifacts", "visual-check", "step1_3_shared_formula_audit.xlsx");
+        string outPath = TestPaths.GetVisualCheckPath(GetRepoRoot(), "step1_3_shared_formula_audit.xlsx");
         SheetTemplate.Render(template, model, strictOptions).ToExcel(outPath);
 
         XlsxPackage pkg = XlsxPackage.Load(outPath);

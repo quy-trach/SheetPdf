@@ -65,7 +65,8 @@ internal static class FormulaShifter
         string targetSheetName,
         int minRow,
         int maxRow,
-        int rowDelta)
+        int rowDelta,
+        bool isCurrentSheet = true)
     {
         if (string.IsNullOrEmpty(formula) || rowDelta == 0)
         {
@@ -83,7 +84,7 @@ internal static class FormulaShifter
 
         foreach (FormulaRefSpan span in spans)
         {
-            if (!TargetsSheet(span.SheetPrefix, targetSheetName, isCurrentSheet: true))
+            if (!TargetsSheet(span.SheetPrefix, targetSheetName, isCurrentSheet))
             {
                 continue;
             }

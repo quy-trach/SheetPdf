@@ -65,7 +65,7 @@ public sealed class TemplateBindingTests
             }
         };
 
-        string outPath = Path.Combine(GetRepoRoot(), "artifacts", "visual-check", "step1_2_invoice_single_fields.xlsx");
+        string outPath = TestPaths.GetVisualCheckPath(GetRepoRoot(), "step1_2_invoice_single_fields.xlsx");
 
         CompiledSheetTemplate compiled = SheetTemplate.Compile(GetGoldenPath("01_invoice_vat.xlsx"), options);
         compiled.Render(model).ToExcel(outPath);
@@ -125,7 +125,7 @@ public sealed class TemplateBindingTests
             ["Items"] = new List<Dictionary<string, object?>>()
         };
 
-        string outPath = Path.Combine(GetRepoRoot(), "artifacts", "visual-check", "step1_2_report_header.xlsx");
+        string outPath = TestPaths.GetVisualCheckPath(GetRepoRoot(), "step1_2_report_header.xlsx");
 
         SheetTemplate.Render(GetGoldenPath("02_report_multipage.xlsx"), dictModel)
             .SetCell("B2", "HQ-01")

@@ -92,7 +92,7 @@ public sealed class ExcelExporterTests
                 }
             ];
 
-            string outPath = Path.Combine(GetRepoRoot(), "artifacts", "visual-check", "step1_5_codefirst_export.xlsx");
+            string outPath = TestPaths.GetVisualCheckPath(GetRepoRoot(), "step1_5_codefirst_export.xlsx");
             ExcelExporter.Write(source, outPath, new ExcelExportOptions
             {
                 SheetName = "Employees"
