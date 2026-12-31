@@ -8,11 +8,11 @@
 
     <!-- NuGet Package Metadata -->
     <PackageId>SheetPdf</PackageId>
-    <Version>1.1.0</Version>
+    <Version>1.1.1</Version>
     <Authors>Quy Doan</Authors>
     <Copyright>Copyright (c) 2026 Quy Doan</Copyright>
     <Description>Pure C# (.NET 8 &amp; .NET 10) library for Excel (.xlsx) and PDF (ISO 32000) generation with TrueType (.ttf/.ttc) Unicode support and no external NuGet dependencies.</Description>
-    <PackageReleaseNotes>v1.1.0: Multi-targeting net8.0 + net10.0, streaming worksheet flush for large patched sheets, dynamic CellStyle and range styling, AutoFitColumns/AutoFitRows, PdfPageCanvas.DrawTextInBox, horizontal page breaks (&lt;rowBreaks&gt;), multi-row repeating template blocks ({{#Collection:pagebreak}}...{{/Collection}}), and license updated to MPL-2.0.</PackageReleaseNotes>
+    <PackageReleaseNotes>v1.1.1: Eliminate O(N^2) row scanning in TableRowRepeater and redundant block rescanning in MultiRowBlockRepeater, index merged cells by row for O(1) AutoFit lookups, fix AutoFitColumns width for unwrapped multi-line cells and wide Roman numerals, add per-render PDF text wrap/measure caching, and add PdfExportOptions.FitPageBreakSectionsToOnePage to keep each manual page-break form on one page.</PackageReleaseNotes>
     <PackageTags>excel;xlsx;pdf;openxml;truetype;unicode;template;import;export;zero-dependency</PackageTags>
     <PackageLicenseExpression>MPL-2.0</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>

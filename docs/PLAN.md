@@ -52,6 +52,7 @@
 - [x] **Step 5.1 (Dynamic Excel Styling, AutoFit & Streaming Flush):** Added `CellStyle`, `DynamicStyleComposer`, `WorksheetPatchBuffer`, `WorksheetAutoFitter`, `WorksheetStreamingSerializer`, compiled `DataBinder` getters, `TemplateRowPlan`, and streaming `SharedStringTable` (783,174 dynamic cells in 554 ms); deep-audited and hardened in `5.1.1`.
 - [x] **Step 5.2 (PDF Text Boxes, Page Breaks, Multi-Row Blocks & `.NET 8`):** Added `PdfPageCanvas.DrawTextInBox`/`MeasureTextBoxHeight`, `AddHorizontalPageBreak`/`<rowBreaks>` + PDF pagination support, `MultiRowBlockRepeater` (`{{#Collection[:pagebreak]}}...{{/Collection}}`), and `net8.0;net10.0` multi-targeting; deep-audited and hardened in `5.2.1` (169 tests passing on both `.NET 8` and `.NET 10`).
 - [x] **Step 5.3 (Release `v1.1.0`):** Bump version to `1.1.0`, update `README.md`, `CHANGELOG.md`, `docs/PLAN.md`, verify dual-target `SheetPdf.1.1.0.nupkg`, and tag `v1.1.0`.
+- [x] **Step 5.4 (Patch `v1.1.1` — Scalability, AutoFit & Page-Break Fit):** Eliminate `O(N^2)` row/merge scans in `TableRowRepeater`, `MultiRowBlockRepeater`, and `WorksheetAutoFitter`; fix unwrapped `\n` & Roman numeral AutoFit widths; add PDF text wrap/measure cache and `PdfExportOptions.FitPageBreakSectionsToOnePage` (173 tests passing on both `.NET 8` and `.NET 10`).
 
 ---
 

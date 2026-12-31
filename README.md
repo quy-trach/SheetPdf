@@ -4,7 +4,7 @@
 
 SheetPdf is built directly on the .NET Base Class Library (`ZipArchive`, `System.Xml.Linq`, `XmlWriter`, `ZLibStream`, `BinaryPrimitives`, `Span<T>`). It does not depend on `SkiaSharp`, `libgdiplus`, native binaries, headless browsers, or LibreOffice, so it runs consistently on Windows, Linux (including Alpine containers), and macOS.
 
-> **Version:** `v1.1.0` — Multi-targeted for `.NET 8 LTS` and `.NET 10`, covered by 169 automated tests per target framework (338 total test runs). Includes dynamic cell styling, column/row AutoFit, streaming flush for large patched sheets, wrapped/clipped PDF text boxes, horizontal page breaks, and multi-row repeating template blocks. See [`CHANGELOG.md`](CHANGELOG.md) and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+> **Version:** `v1.1.1` — Multi-targeted for `.NET 8 LTS` and `.NET 10`, covered by 173 automated tests per target framework (346 total test runs). Includes dynamic cell styling, column/row AutoFit, streaming flush for large patched sheets, wrapped/clipped PDF text boxes, horizontal page breaks, multi-row repeating template blocks, and per-section PDF page fitting (`FitPageBreakSectionsToOnePage`). See [`CHANGELOG.md`](CHANGELOG.md) and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ---
 
@@ -159,14 +159,19 @@ PdfDocument doc = PdfDocument.Create(pdf =>
 doc.Save("out/boxed.pdf");
 ```
 
-### 7. Multi-Row Repeating Form Blocks (`{{#Collection:pagebreak}}`, `v1.1.0`)
+### 7. Multi-Row Repeating Form Blocks (`{{#Collection:pagebreak}}`, `v1.1+`)
 
 Wrap any multi-row form layout in an `.xlsx` template between `{{#Records:pagebreak}}` and `{{/Records}}` (nested single-row tables such as `{{Details.Amount}}` and `=SUM(...)` totals inside each block are supported automatically):
 
 ```csharp
 RenderedWorkbook forms = SheetTemplate.Render("templates/approval_form.xlsx", new { Records = employees });
 forms.ToExcel("out/approval_forms.xlsx"); // Each employee form gets its own page break
-forms.ToPdf("out/approval_forms.pdf", new PdfExportOptions { Fonts = fonts, FitToPagesWide = true });
+forms.ToPdf("out/approval_forms.pdf", new PdfExportOptions
+{
+    Fonts = fonts,
+    FitToPagesWide = true,
+    FitPageBreakSectionsToOnePage = true // Keeps each page-break block strictly on 1 PDF page
+});
 ```
 
 ### 8. Linux / Alpine Docker Font Configuration
@@ -185,7 +190,9 @@ On Windows, macOS, or full Linux desktops, `new FontRegistry().UseSystemFonts()`
 
 ## Performance Benchmarks
 
-Measured in `Release` mode via `dotnet run --project benchmarks/SheetPdf.Benchmarks -c Release` on `.NET 10.0.1` (Windows x64, 20 logical cores, 22 TrueType faces loaded, real bilingual Vietnamese + Traditional Chinese + English data, live formulas, and TrueType glyph subsetting enabled).
+Measured locally in `Release` mode via `dotnet run --project benchmarks/SheetPdf.Benchmarks -c Release` on `.NET 10.0.1` (single Windows x64 developer machine, 20 logical cores, 22 TrueType faces loaded, synthetic bilingual Vietnamese + Traditional Chinese + English data, live formulas, and TrueType glyph subsetting enabled).
+
+> **Note:** These figures are synthetic single-machine reference measurements intended to track regressions, not universal performance guarantees. Real-world latency varies with template complexity, hardware, runtime environment, and database/network overhead—always benchmark on your own workload and target environment.
 
 ### Invoice 2-in-1 Pipeline (`01_invoice_vat.xlsx`, PNG Logo + Unicode + Live Formulas)
 
