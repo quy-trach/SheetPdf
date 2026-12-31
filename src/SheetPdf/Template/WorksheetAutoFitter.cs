@@ -26,7 +26,7 @@ internal static class WorksheetAutoFitter
         }
 
         XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(root);
-        List<CellRange> horizontalMerges = LoadMergeRanges(root, ns, horizontalOnly: true, out int minMergeRow, out int maxMergeRow);
+        MergeRowIndex horizontalMerges = LoadMergeRowIndex(root, ns, horizontalOnly: true);
 
         double[] colMaxWidths = new double[64];
         bool[] colHasContent = new bool[64];
@@ -93,13 +93,13 @@ internal static class WorksheetAutoFitter
 
             if (xmlRowNum < activePatchNum)
             {
-                bool checkMerges = horizontalMerges.Count > 0 && xmlRowNum >= minMergeRow && xmlRowNum <= maxMergeRow;
+                bool checkMerges = horizontalMerges.HasAny && horizontalMerges.RowHasMerges(xmlRowNum);
                 int fallbackCol = 1;
                 foreach (XElement cellEl in xmlRows[xmlIdx].Element.Elements(cName))
                 {
                     int colNum = ParseCellColumn(cellEl, fallbackCol);
                     fallbackCol = colNum + 1;
-                    if (checkMerges && IsInRanges(horizontalMerges, xmlRowNum, colNum))
+                    if (checkMerges && horizontalMerges.Contains(xmlRowNum, colNum))
                     {
                         continue;
                     }
@@ -112,7 +112,7 @@ internal static class WorksheetAutoFitter
             }
             else if (activePatchNum < xmlRowNum)
             {
-                bool checkMerges = horizontalMerges.Count > 0 && activePatchNum >= minMergeRow && activePatchNum <= maxMergeRow;
+                bool checkMerges = horizontalMerges.HasAny && horizontalMerges.RowHasMerges(activePatchNum);
                 ReadOnlySpan<CellPatch> patches = patchRow!.Cells;
                 for (int i = 0; i < patches.Length; i++)
                 {
@@ -122,7 +122,7 @@ internal static class WorksheetAutoFitter
                         continue;
                     }
 
-                    if (checkMerges && IsInRanges(horizontalMerges, activePatchNum, patch.Column))
+                    if (checkMerges && horizontalMerges.Contains(activePatchNum, patch.Column))
                     {
                         continue;
                     }
@@ -135,7 +135,7 @@ internal static class WorksheetAutoFitter
             }
             else
             {
-                bool checkMerges = horizontalMerges.Count > 0 && xmlRowNum >= minMergeRow && xmlRowNum <= maxMergeRow;
+                bool checkMerges = horizontalMerges.HasAny && horizontalMerges.RowHasMerges(xmlRowNum);
                 List<(int Col, XElement El)> xmlCells = LoadSortedXmlCells(xmlRows[xmlIdx].Element, cName);
                 ReadOnlySpan<CellPatch> patches = patchRow!.Cells;
                 int xIdx = 0;
@@ -148,7 +148,7 @@ internal static class WorksheetAutoFitter
 
                     if (xCol < pCol)
                     {
-                        if (!checkMerges || !IsInRanges(horizontalMerges, xmlRowNum, xCol))
+                        if (!checkMerges || !horizontalMerges.Contains(xmlRowNum, xCol))
                         {
                             XElement cellEl = xmlCells[xIdx].El;
                             int baseStyleIdx = ParseStyleIndex(cellEl);
@@ -161,7 +161,7 @@ internal static class WorksheetAutoFitter
                     {
                         ref readonly CellPatch patch = ref patches[pIdx];
                         if (patch.Kind is not (CellPatchKind.StyleOnly or CellPatchKind.Blank) &&
-                            (!checkMerges || !IsInRanges(horizontalMerges, xmlRowNum, pCol)))
+                            (!checkMerges || !horizontalMerges.Contains(xmlRowNum, pCol)))
                         {
                             int styleIdx = ResolvePatchedStyleIndex(baseStyleIdx: 0, in patch, styleComposer);
                             RecordWidth(pCol, EstimatePatchedCellWidth(in patch, styleIdx, sharedStrings, styleComposer));
@@ -171,7 +171,7 @@ internal static class WorksheetAutoFitter
                     }
                     else
                     {
-                        if (!checkMerges || !IsInRanges(horizontalMerges, xmlRowNum, xCol))
+                        if (!checkMerges || !horizontalMerges.Contains(xmlRowNum, xCol))
                         {
                             XElement cellEl = xmlCells[xIdx].El;
                             ref readonly CellPatch patch = ref patches[pIdx];
@@ -226,7 +226,7 @@ internal static class WorksheetAutoFitter
         }
 
         XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(root);
-        List<CellRange> verticalMerges = LoadMergeRanges(root, ns, horizontalOnly: false, out int minMergeRow, out int maxMergeRow);
+        MergeRowIndex verticalMerges = LoadMergeRowIndex(root, ns, horizontalOnly: false);
         EffectiveColumnWidthLookup colWidths = BuildEffectiveColumnWidths(root, ns, patchBuffer);
 
         Dictionary<int, double> rowExistingHeights = [];
@@ -283,13 +283,13 @@ internal static class WorksheetAutoFitter
                 XElement rowEl = xmlRows[xmlIdx].Element;
                 RecordXmlRowHeightIfPresent(rowEl, xmlRowNum, rowExistingHeights);
 
-                bool checkMerges = verticalMerges.Count > 0 && xmlRowNum >= minMergeRow && xmlRowNum <= maxMergeRow;
+                bool checkMerges = verticalMerges.HasAny && verticalMerges.RowHasMerges(xmlRowNum);
                 int fallbackCol = 1;
                 foreach (XElement cellEl in rowEl.Elements(cName))
                 {
                     int colNum = ParseCellColumn(cellEl, fallbackCol);
                     fallbackCol = colNum + 1;
-                    if (checkMerges && IsInRanges(verticalMerges, xmlRowNum, colNum))
+                    if (checkMerges && verticalMerges.Contains(xmlRowNum, colNum))
                     {
                         continue;
                     }
@@ -311,7 +311,7 @@ internal static class WorksheetAutoFitter
                     rowExistingHeights[activePatchNum] = patchRow.ExplicitHeight.Value;
                 }
 
-                bool checkMerges = verticalMerges.Count > 0 && activePatchNum >= minMergeRow && activePatchNum <= maxMergeRow;
+                bool checkMerges = verticalMerges.HasAny && verticalMerges.RowHasMerges(activePatchNum);
                 ReadOnlySpan<CellPatch> patches = patchRow.Cells;
                 for (int i = 0; i < patches.Length; i++)
                 {
@@ -321,7 +321,7 @@ internal static class WorksheetAutoFitter
                         continue;
                     }
 
-                    if (checkMerges && IsInRanges(verticalMerges, activePatchNum, patch.Column))
+                    if (checkMerges && verticalMerges.Contains(activePatchNum, patch.Column))
                     {
                         continue;
                     }
@@ -348,7 +348,7 @@ internal static class WorksheetAutoFitter
                     rowExistingHeights[xmlRowNum] = patchRow.ExplicitHeight.Value;
                 }
 
-                bool checkMerges = verticalMerges.Count > 0 && xmlRowNum >= minMergeRow && xmlRowNum <= maxMergeRow;
+                bool checkMerges = verticalMerges.HasAny && verticalMerges.RowHasMerges(xmlRowNum);
                 List<(int Col, XElement El)> xmlCells = LoadSortedXmlCells(rowEl, cName);
                 ReadOnlySpan<CellPatch> patches = patchRow.Cells;
                 int xIdx = 0;
@@ -361,7 +361,7 @@ internal static class WorksheetAutoFitter
 
                     if (xCol < pCol)
                     {
-                        if (!checkMerges || !IsInRanges(verticalMerges, xmlRowNum, xCol))
+                        if (!checkMerges || !verticalMerges.Contains(xmlRowNum, xCol))
                         {
                             XElement cellEl = xmlCells[xIdx].El;
                             string? text = ReadXmlCellText(cellEl, vName, isName, sharedStrings);
@@ -378,7 +378,7 @@ internal static class WorksheetAutoFitter
                     {
                         ref readonly CellPatch patch = ref patches[pIdx];
                         if (patch.Kind == CellPatchKind.SharedString &&
-                            (!checkMerges || !IsInRanges(verticalMerges, xmlRowNum, pCol)))
+                            (!checkMerges || !verticalMerges.Contains(xmlRowNum, pCol)))
                         {
                             string text = sharedStrings.GetTextOrEmpty((int)patch.Int64OrSstValue);
                             if (!string.IsNullOrEmpty(text))
@@ -393,7 +393,7 @@ internal static class WorksheetAutoFitter
                     }
                     else
                     {
-                        if (!checkMerges || !IsInRanges(verticalMerges, xmlRowNum, xCol))
+                        if (!checkMerges || !verticalMerges.Contains(xmlRowNum, xCol))
                         {
                             XElement cellEl = xmlCells[xIdx].El;
                             ref readonly CellPatch patch = ref patches[pIdx];
@@ -657,12 +657,16 @@ internal static class WorksheetAutoFitter
 
             if (ch == '\n')
             {
-                if (currentLine > maxLine)
+                if (metrics.WrapText)
                 {
-                    maxLine = currentLine;
+                    if (currentLine > maxLine)
+                    {
+                        maxLine = currentLine;
+                    }
+
+                    currentLine = 0;
                 }
 
-                currentLine = 0;
                 continue;
             }
 
@@ -882,7 +886,15 @@ internal static class WorksheetAutoFitter
             or (>= '\uFE30' and <= '\uFE6F')
             or (>= '\uFF00' and <= '\uFF60'))
         {
-            return 1.9;
+            return 1.95;
+        }
+
+        // Fullwidth Roman numerals (Ⅰ, Ⅱ, Ⅲ, Ⅳ...) and wide symbols
+        if (ch is (>= '\u2160' and <= '\u218F')
+            or (>= '\u2460' and <= '\u24FF')
+            or '\u2014' or '\u2015')
+        {
+            return 1.65;
         }
 
         if (ch is 'W' or 'M' or '@' or '%')
@@ -949,23 +961,18 @@ internal static class WorksheetAutoFitter
         return null;
     }
 
-    private static List<CellRange> LoadMergeRanges(
+    private static MergeRowIndex LoadMergeRowIndex(
         XElement worksheetRoot,
         XNamespace ns,
-        bool horizontalOnly,
-        out int minRow,
-        out int maxRow)
+        bool horizontalOnly)
     {
-        List<CellRange> ranges = [];
-        minRow = int.MaxValue;
-        maxRow = 0;
-
         XElement? mergeCellsEl = worksheetRoot.Element(ns + "mergeCells");
         if (mergeCellsEl is null)
         {
-            return ranges;
+            return MergeRowIndex.Empty;
         }
 
+        Dictionary<int, List<(int StartCol, int EndCol)>>? byRow = null;
         foreach (XElement mc in mergeCellsEl.Elements(ns + "mergeCell"))
         {
             string? refAttr = mc.Attribute("ref")?.Value;
@@ -983,33 +990,48 @@ internal static class WorksheetAutoFitter
                 continue;
             }
 
-            ranges.Add(range);
-            if (range.Start.Row < minRow)
+            byRow ??= [];
+            for (int r = range.Start.Row; r <= range.End.Row; r++)
             {
-                minRow = range.Start.Row;
-            }
+                if (!byRow.TryGetValue(r, out List<(int StartCol, int EndCol)>? spans))
+                {
+                    spans = [];
+                    byRow[r] = spans;
+                }
 
-            if (range.End.Row > maxRow)
-            {
-                maxRow = range.End.Row;
+                spans.Add((range.Start.Column, range.End.Column));
             }
         }
 
-        return ranges;
+        return byRow is null ? MergeRowIndex.Empty : new MergeRowIndex(byRow);
     }
 
-    private static bool IsInRanges(List<CellRange> ranges, int row, int col)
+    private sealed class MergeRowIndex(Dictionary<int, List<(int StartCol, int EndCol)>>? byRow)
     {
-        for (int i = 0; i < ranges.Count; i++)
-        {
-            CellRange r = ranges[i];
-            if (row >= r.Start.Row && row <= r.End.Row && col >= r.Start.Column && col <= r.End.Column)
-            {
-                return true;
-            }
-        }
+        public static MergeRowIndex Empty { get; } = new(null);
 
-        return false;
+        public bool HasAny => byRow is not null && byRow.Count > 0;
+
+        public bool RowHasMerges(int row) => byRow is not null && byRow.ContainsKey(row);
+
+        public bool Contains(int row, int col)
+        {
+            if (byRow is null || !byRow.TryGetValue(row, out List<(int StartCol, int EndCol)>? spans))
+            {
+                return false;
+            }
+
+            for (int i = 0; i < spans.Count; i++)
+            {
+                (int startCol, int endCol) = spans[i];
+                if (col >= startCol && col <= endCol)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
     }
 
     private static EffectiveColumnWidthLookup BuildEffectiveColumnWidths(

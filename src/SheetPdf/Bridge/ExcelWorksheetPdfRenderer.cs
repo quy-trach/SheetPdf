@@ -160,6 +160,7 @@ internal sealed class ExcelWorksheetPdfRenderer
                 OriginX: margins.Left,
                 OriginY: margins.Top,
                 VisibleCols: [],
+                ColIndexByCol: [],
                 ColOffsets: [],
                 ColWidths: [],
                 RowHeights: [],
@@ -169,6 +170,7 @@ internal sealed class ExcelWorksheetPdfRenderer
 
         // 1. Collect visible columns and compute cumulative X offsets in unscaled Excel points.
         List<int> visibleCols = [];
+        Dictionary<int, int> colIndexByCol = [];
         Dictionary<int, double> colOffsets = [];
         Dictionary<int, double> colWidths = [];
         double totalContentWidth = 0.0;
@@ -186,6 +188,7 @@ internal sealed class ExcelWorksheetPdfRenderer
                 continue;
             }
 
+            colIndexByCol[c] = visibleCols.Count;
             visibleCols.Add(c);
             colOffsets[c] = totalContentWidth;
             colWidths[c] = w;
@@ -203,6 +206,7 @@ internal sealed class ExcelWorksheetPdfRenderer
                 OriginX: margins.Left,
                 OriginY: margins.Top,
                 VisibleCols: [],
+                ColIndexByCol: [],
                 ColOffsets: [],
                 ColWidths: [],
                 RowHeights: [],
@@ -281,7 +285,7 @@ internal sealed class ExcelWorksheetPdfRenderer
                     options.WrapOverflowingCells &&
                     !hasMerge &&
                     !style.Alignment.ShrinkToFit &&
-                    HasBlockingAdjacentCell(model, visibleCols, r, c, hAlign) &&
+                    HasBlockingAdjacentCell(model, visibleCols, colIndexByCol, r, c, hAlign) &&
                     MeasureText(display.Text, fontSize, style.Font, fonts) > innerWidth)
                 {
                     shouldWrap = true;
@@ -347,10 +351,13 @@ internal sealed class ExcelWorksheetPdfRenderer
             visibleRows,
             rowHeights,
             titleRows,
-            printableHeight / scale);
+            printableHeight / scale,
+            fitPageBreakSectionsToOnePage: options.FitPageBreakSectionsToOnePage,
+            baseScale: scale,
+            printableHeight: printableHeight);
 
         double firstPageHeight = pages.Count == 1
-            ? pages[0].AllRows.Sum(r => rowHeights[r]) * scale
+            ? pages[0].AllRows.Sum(r => rowHeights[r]) * (pages[0].ScaleOverride ?? scale)
             : printableHeight;
         double originY = pages.Count == 1 && model.PageSetup.VerticalCentered && firstPageHeight < printableHeight
             ? margins.Top + ((printableHeight - firstPageHeight) / 2.0)
@@ -365,6 +372,7 @@ internal sealed class ExcelWorksheetPdfRenderer
             OriginX: originX,
             OriginY: originY,
             VisibleCols: visibleCols,
+            ColIndexByCol: colIndexByCol,
             ColOffsets: colOffsets,
             ColWidths: colWidths,
             RowHeights: rowHeights,
@@ -435,11 +443,19 @@ internal sealed class ExcelWorksheetPdfRenderer
         List<int> visibleRows,
         Dictionary<int, double> rowHeights,
         List<int> titleRows,
-        double maxPageHeightUnscaled)
+        double maxPageHeightUnscaled,
+        bool fitPageBreakSectionsToOnePage,
+        double baseScale,
+        double printableHeight)
     {
         if (visibleRows.Count == 0)
         {
             return [new PageSlice([], [])];
+        }
+
+        if (fitPageBreakSectionsToOnePage && model.HorizontalPageBreaks.Count > 0)
+        {
+            return PaginateManualSectionsFitToOnePage(model, visibleRows, rowHeights, titleRows, baseScale, printableHeight);
         }
 
         // Map each row to the maximum end-row of any vertical merge starting at or spanning through it,
@@ -533,6 +549,64 @@ internal sealed class ExcelWorksheetPdfRenderer
         return pages;
     }
 
+    private static List<PageSlice> PaginateManualSectionsFitToOnePage(
+        ExcelWorksheetModel model,
+        List<int> visibleRows,
+        Dictionary<int, double> rowHeights,
+        List<int> titleRows,
+        double baseScale,
+        double printableHeight)
+    {
+        List<PageSlice> pages = [];
+        List<int> currentBody = [];
+        double titleHeight = titleRows.Sum(r => rowHeights[r]);
+        int lastTitleRow = titleRows.Count > 0 ? titleRows[^1] : 0;
+        const double epsilon = 0.05;
+
+        void FlushSection()
+        {
+            if (currentBody.Count == 0)
+            {
+                return;
+            }
+
+            bool applyTitles = pages.Count > 0 &&
+                               titleRows.Count > 0 &&
+                               currentBody[0] > lastTitleRow &&
+                               titleHeight < (printableHeight / Math.Max(0.1, baseScale)) * 0.6;
+            List<int> repeated = applyTitles ? [.. titleRows] : [];
+            double sectionHeight = (applyTitles ? titleHeight : 0.0) + currentBody.Sum(r => rowHeights[r]);
+
+            double? scaleOverride = null;
+            if (sectionHeight > 0.0 && (sectionHeight * baseScale) > printableHeight + epsilon)
+            {
+                scaleOverride = Math.Clamp(printableHeight / sectionHeight, 0.1, baseScale);
+            }
+
+            pages.Add(new PageSlice(repeated, currentBody, scaleOverride));
+            currentBody = [];
+        }
+
+        for (int i = 0; i < visibleRows.Count; i++)
+        {
+            int row = visibleRows[i];
+            if (currentBody.Count > 0 && model.HasHorizontalPageBreakBetween(currentBody[^1], row))
+            {
+                FlushSection();
+            }
+
+            currentBody.Add(row);
+        }
+
+        FlushSection();
+        if (pages.Count == 0)
+        {
+            pages.Add(new PageSlice([], []));
+        }
+
+        return pages;
+    }
+
     private static void DrawPage(
         PdfPageCanvas canvas,
         SheetRenderPlan plan,
@@ -543,43 +617,58 @@ internal sealed class ExcelWorksheetPdfRenderer
         RenderFontCache? fonts,
         PdfExportOptions options)
     {
+        SheetRenderPlan effectivePlan = plan;
+        if (slice.ScaleOverride.HasValue && Math.Abs(slice.ScaleOverride.Value - plan.Scale) > 0.0001)
+        {
+            double overrideScale = slice.ScaleOverride.Value;
+            double printableWidth = Math.Max(36.0, plan.PageSize.Width - plan.Margins.Left - plan.Margins.Right);
+            double totalContentWidth = plan.VisibleCols.Count > 0
+                ? plan.ColOffsets[plan.VisibleCols[^1]] + plan.ColWidths[plan.VisibleCols[^1]]
+                : 0.0;
+            double scaledW = totalContentWidth * overrideScale;
+            double newOriginX = plan.Model.PageSetup.HorizontalCentered && scaledW < printableWidth
+                ? plan.Margins.Left + ((printableWidth - scaledW) / 2.0)
+                : plan.Margins.Left;
+            effectivePlan = plan with { Scale = overrideScale, OriginX = newOriginX };
+        }
+
         List<int> pageRows = slice.AllRows;
-        if (pageRows.Count > 0 && plan.VisibleCols.Count > 0)
+        if (pageRows.Count > 0 && effectivePlan.VisibleCols.Count > 0)
         {
             // Compute vertical Y offset on this page for every row entry (handling repeated title rows cleanly).
             List<(int Row, double TopY, double Height)> rowSlots = new(pageRows.Count);
             Dictionary<int, (double TopY, double Height)> rowSlotMap = [];
-            double cursorY = plan.OriginY;
+            double cursorY = effectivePlan.OriginY;
 
             foreach (int r in pageRows)
             {
-                double h = plan.RowHeights[r] * plan.Scale;
+                double h = effectivePlan.RowHeights[r] * effectivePlan.Scale;
                 rowSlots.Add((r, cursorY, h));
                 rowSlotMap[r] = (cursorY, h);
                 cursorY += h;
             }
 
             // Layer 1: Cell background fills
-            DrawBackgroundFills(canvas, plan, rowSlots, rowSlotMap);
+            DrawBackgroundFills(canvas, effectivePlan, rowSlots, rowSlotMap);
 
             // Layer 2: Optional light gridlines
-            if (options.ShowGridLines || plan.Model.PageSetup.PrintGridLines)
+            if (options.ShowGridLines || effectivePlan.Model.PageSetup.PrintGridLines)
             {
-                DrawGridLines(canvas, plan, rowSlots);
+                DrawGridLines(canvas, effectivePlan, rowSlots);
             }
 
             // Layer 3: Cell and merged-range borders
-            DrawBorders(canvas, plan, rowSlots, rowSlotMap);
+            DrawBorders(canvas, effectivePlan, rowSlots, rowSlotMap);
 
             // Layer 4: Cell text (clipped, aligned, wrapped, underlined/strikethrough)
-            DrawCellTexts(canvas, plan, rowSlots, rowSlotMap, fonts);
+            DrawCellTexts(canvas, effectivePlan, rowSlots, rowSlotMap, fonts);
 
             // Layer 5: Embedded drawing images anchored to rows rendered on this page (including repeating Print_Titles)
-            DrawImages(canvas, plan, rowSlotMap);
+            DrawImages(canvas, effectivePlan, rowSlotMap);
         }
 
         // Layer 6: Page header and footer
-        DrawHeaderAndFooter(canvas, plan, pageNumber, totalPages, isFirstPageOfSheet, fonts, options);
+        DrawHeaderAndFooter(canvas, effectivePlan, pageNumber, totalPages, isFirstPageOfSheet, fonts, options);
     }
 
     private static void DrawBackgroundFills(
@@ -906,8 +995,7 @@ internal sealed class ExcelWorksheetPdfRenderer
         double cellW,
         PdfTextAlignment alignment)
     {
-        int colIdx = plan.VisibleCols.IndexOf(col);
-        if (colIdx < 0)
+        if (!plan.ColIndexByCol.TryGetValue(col, out int colIdx))
         {
             return (cellX, cellW);
         }
@@ -970,12 +1058,12 @@ internal sealed class ExcelWorksheetPdfRenderer
     private static bool HasBlockingAdjacentCell(
         ExcelWorksheetModel model,
         List<int> visibleCols,
+        Dictionary<int, int> colIndexByCol,
         int row,
         int col,
         PdfTextAlignment alignment)
     {
-        int colIdx = visibleCols.IndexOf(col);
-        if (colIdx < 0)
+        if (!colIndexByCol.TryGetValue(col, out int colIdx))
         {
             return false;
         }
@@ -1355,7 +1443,7 @@ internal sealed class ExcelWorksheetPdfRenderer
             IReadOnlyList<PdfFont> chain = fonts.Resolve(fontStyle);
             if (needsWidth)
             {
-                textWidth = FontRegistry.MeasureTextWidth(text, fontSize, chain);
+                textWidth = fonts.MeasureWidth(text, fontSize, fontStyle, chain);
             }
 
             drawX = alignment switch
@@ -1412,8 +1500,7 @@ internal sealed class ExcelWorksheetPdfRenderer
     {
         if (fonts is not null)
         {
-            IReadOnlyList<PdfFont> chain = fonts.Resolve(fontStyle);
-            return PdfTextWrapper.Wrap(text, maxWidth, fontSize, chain);
+            return fonts.Wrap(text, maxWidth, fontSize, fontStyle);
         }
 
         return PdfTextWrapper.Wrap(text, maxWidth, fontSize, ResolveStandardFont(fontStyle));
@@ -1427,8 +1514,7 @@ internal sealed class ExcelWorksheetPdfRenderer
     {
         if (fonts is not null)
         {
-            IReadOnlyList<PdfFont> chain = fonts.Resolve(fontStyle);
-            return FontRegistry.MeasureTextWidth(text, fontSize, chain);
+            return fonts.MeasureWidth(text, fontSize, fontStyle, fonts.Resolve(fontStyle));
         }
 
         return PdfPageCanvas.MeasureTextWidth(text, fontSize, ResolveStandardFont(fontStyle));
@@ -1436,7 +1522,10 @@ internal sealed class ExcelWorksheetPdfRenderer
 
     private sealed class RenderFontCache(FontRegistry registry)
     {
+        private const int MaxCacheEntries = 16_384;
         private readonly Dictionary<FontCacheKey, IReadOnlyList<PdfFont>> _chains = [];
+        private readonly Dictionary<MeasureCacheKey, double> _measureCache = [];
+        private readonly Dictionary<WrapCacheKey, IReadOnlyList<string>> _wrapCache = [];
 
         public IReadOnlyList<PdfFont> Resolve(ExcelFontStyle style)
         {
@@ -1448,6 +1537,53 @@ internal sealed class ExcelWorksheetPdfRenderer
             }
 
             return chain;
+        }
+
+        public double MeasureWidth(string text, double fontSize, ExcelFontStyle style, IReadOnlyList<PdfFont> chain)
+        {
+            if (text.Length == 0)
+            {
+                return 0.0;
+            }
+
+            int sizeKey = (int)Math.Round(fontSize * 100.0);
+            MeasureCacheKey key = new(text, new FontCacheKey(style.Name ?? string.Empty, style.Bold, style.Italic), sizeKey);
+            if (_measureCache.TryGetValue(key, out double cached))
+            {
+                return cached;
+            }
+
+            double width = FontRegistry.MeasureTextWidth(text, fontSize, chain);
+            if (_measureCache.Count < MaxCacheEntries)
+            {
+                _measureCache[key] = width;
+            }
+
+            return width;
+        }
+
+        public IReadOnlyList<string> Wrap(string text, double maxWidth, double fontSize, ExcelFontStyle style)
+        {
+            if (text.Length == 0)
+            {
+                return [];
+            }
+
+            int sizeKey = (int)Math.Round(fontSize * 100.0);
+            int widthKey = (int)Math.Round(maxWidth * 10.0);
+            WrapCacheKey key = new(text, new FontCacheKey(style.Name ?? string.Empty, style.Bold, style.Italic), sizeKey, widthKey);
+            if (_wrapCache.TryGetValue(key, out IReadOnlyList<string>? cached))
+            {
+                return cached;
+            }
+
+            IReadOnlyList<string> wrapped = PdfTextWrapper.Wrap(text, maxWidth, fontSize, Resolve(style));
+            if (_wrapCache.Count < MaxCacheEntries)
+            {
+                _wrapCache[key] = wrapped;
+            }
+
+            return wrapped;
         }
 
         private readonly struct FontCacheKey(string family, bool bold, bool italic) : IEquatable<FontCacheKey>
@@ -1465,6 +1601,40 @@ internal sealed class ExcelWorksheetPdfRenderer
 
             public override int GetHashCode() =>
                 HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(Family), Bold, Italic);
+        }
+
+        private readonly struct MeasureCacheKey(string text, FontCacheKey font, int sizeHundredths) : IEquatable<MeasureCacheKey>
+        {
+            public string Text { get; } = text;
+            public FontCacheKey Font { get; } = font;
+            public int SizeHundredths { get; } = sizeHundredths;
+
+            public bool Equals(MeasureCacheKey other) =>
+                SizeHundredths == other.SizeHundredths &&
+                Font.Equals(other.Font) &&
+                string.Equals(Text, other.Text, StringComparison.Ordinal);
+
+            public override bool Equals(object? obj) => obj is MeasureCacheKey other && Equals(other);
+
+            public override int GetHashCode() => HashCode.Combine(Text, Font, SizeHundredths);
+        }
+
+        private readonly struct WrapCacheKey(string text, FontCacheKey font, int sizeHundredths, int widthTenths) : IEquatable<WrapCacheKey>
+        {
+            public string Text { get; } = text;
+            public FontCacheKey Font { get; } = font;
+            public int SizeHundredths { get; } = sizeHundredths;
+            public int WidthTenths { get; } = widthTenths;
+
+            public bool Equals(WrapCacheKey other) =>
+                SizeHundredths == other.SizeHundredths &&
+                WidthTenths == other.WidthTenths &&
+                Font.Equals(other.Font) &&
+                string.Equals(Text, other.Text, StringComparison.Ordinal);
+
+            public override bool Equals(object? obj) => obj is WrapCacheKey other && Equals(other);
+
+            public override int GetHashCode() => HashCode.Combine(Text, Font, SizeHundredths, WidthTenths);
         }
     }
 
@@ -1598,7 +1768,7 @@ internal sealed class ExcelWorksheetPdfRenderer
         return (x, anchorTopY, w, h);
     }
 
-    private sealed record PageSlice(List<int> RepeatedRows, List<int> BodyRows)
+    private sealed record PageSlice(List<int> RepeatedRows, List<int> BodyRows, double? ScaleOverride = null)
     {
         public List<int> AllRows
         {
@@ -1631,6 +1801,7 @@ internal sealed class ExcelWorksheetPdfRenderer
         double OriginX,
         double OriginY,
         List<int> VisibleCols,
+        Dictionary<int, int> ColIndexByCol,
         Dictionary<int, double> ColOffsets,
         Dictionary<int, double> ColWidths,
         Dictionary<int, double> RowHeights,

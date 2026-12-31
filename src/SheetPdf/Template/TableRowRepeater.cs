@@ -52,17 +52,18 @@ internal static class TableRowRepeater
 
         bool sharedFormulaspreExpanded = false;
         XName rowName = ns + "row";
+        List<XElement> currentRows = sheetData.Elements(rowName).ToList();
         int scanIndex = 0;
 
-        while (true)
+        while (scanIndex < currentRows.Count)
         {
-            List<XElement> currentRows = sheetData.Elements(rowName).ToList();
-            if (scanIndex >= currentRows.Count)
+            XElement candidateRow = currentRows[scanIndex];
+            if (processedRows.Contains(candidateRow))
             {
-                break;
+                scanIndex++;
+                continue;
             }
 
-            XElement candidateRow = currentRows[scanIndex];
             if (!TryDetectRepeatingCollectionOnRow(
                     candidateRow,
                     ns,
@@ -159,6 +160,7 @@ internal static class TableRowRepeater
 
             operations.Add(new RowShiftOperation(sheet.Name, templateRowNumber, itemCount, delta));
             sheetModified = true;
+            currentRows = sheetData.Elements(rowName).ToList();
         }
 
         return operations;

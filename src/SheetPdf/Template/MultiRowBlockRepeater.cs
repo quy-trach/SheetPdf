@@ -313,6 +313,7 @@ internal static class MultiRowBlockRepeater
 
             operations.Add(new RowShiftOperation(sheet.Name, spec.CloseRowNumber, items.Count, netDelta, IsBlockShift: true));
             sheetModified = true;
+            scanStartRowIndex = spec.OpenRowListIndex + emittedRows.Count;
         }
 
         return operations;
