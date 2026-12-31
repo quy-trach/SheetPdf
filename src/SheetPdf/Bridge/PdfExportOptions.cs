@@ -88,6 +88,14 @@ public sealed class PdfExportOptions
     public bool WrapOverflowingCells { get; set; }
 
     /// <summary>
+    /// Gets or sets whether each section delimited by explicit horizontal page breaks (<c>&lt;rowBreaks&gt;</c>,
+    /// such as multi-row <c>{{#Collection:pagebreak}}</c> forms) is scaled down vertically when needed
+    /// so the entire section fits cleanly on a single PDF page without spilling trailing rows onto an extra page.
+    /// Defaults to <see langword="false"/>.
+    /// </summary>
+    public bool FitPageBreakSectionsToOnePage { get; set; }
+
+    /// <summary>
     /// Gets or sets the culture used when formatting Excel numeric and date <c>numFmt</c> values.
     /// Defaults to <see cref="CultureInfo.InvariantCulture"/>.
     /// </summary>

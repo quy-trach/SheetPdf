@@ -6,6 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.1.1] - 2026-12-31
+
+Scalability, AutoFit accuracy, and multi-page form layout hardening based on large-sheet stress testing.
+
+### Added
+
+- **`PdfExportOptions.FitPageBreakSectionsToOnePage`:** Optional per-section vertical scaling for worksheets with explicit horizontal page breaks (`<rowBreaks>` / `{{#Collection:pagebreak}}`), preventing tall individual form blocks from spilling trailing rows (such as totals or signature blocks) onto an extra orphan page.
+
+### Fixed
+
+- **Eliminated `O(N^2)` row scanning in `TableRowRepeater`:** Materialize worksheet rows once per pass (refreshing only when a table actually expands) and skip rows already emitted by `MultiRowBlockRepeater`, preventing hangs on sheets expanded to tens or hundreds of thousands of rows.
+- **Eliminated redundant block rescanning in `MultiRowBlockRepeater`:** Advance `scanStartRowIndex` past newly emitted block rows instead of rescanning from row 0.
+- **Indexed merged cells by row in `WorksheetAutoFitter`:** Replaced linear `O(C * M)` merge range scans with a row-indexed lookup (`O(1)` per cell) during `AutoFitColumns` and `AutoFitRows`.
+- **Fixed `AutoFitColumns` width for unwrapped multi-line text and wide Roman numerals:** Only split width measurement on `\n` when `WrapText` is enabled (matching Excel's single-line rendering for unwrapped strings containing `\n`), and widened glyph width estimates for full-width Roman numerals (`Ⅰ`, `Ⅱ`, `Ⅲ`, `Ⅳ`, `U+2160..U+218F`).
+- **Optimized large Excel-to-PDF rendering in `ExcelWorksheetPdfRenderer`:** Added bounded per-render text measurement and word-wrap caches plus `O(1)` column index lookups (`ColIndexByCol`).
+
+---
+
 ## [1.1.0] - 2026-12-30
 
 Multi-targeting `.NET 8 LTS` and `.NET 10`, dynamic Excel styling and AutoFit, streaming flush for large patched sheets, wrapped PDF text boxes, horizontal page breaks, multi-row repeating template blocks, and license update to `MPL-2.0` — still pure C# with no external dependencies.

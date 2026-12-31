@@ -634,6 +634,107 @@ public sealed class PdfTextBoxAndMultiBlockTests
         Assert.Equal("{{MissingDetails.$index}}", GetCellString(doc, ns, "A2", wb.SharedStrings));
     }
 
+    [Fact]
+    public void MultiRowBlockRepeater_LargeRecordCountWithMergesAndPageBreaks_CompletesLinearlyWithoutQuadraticHang()
+    {
+        byte[] template = BuildMinimalWorkbook(
+            sheetXml: """
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <dimension ref="A1:C7"/>
+                  <sheetData>
+                    <row r="1"><c r="A1" t="inlineStr"><is><t>{{#Records:pagebreak}}</t></is></c></row>
+                    <row r="2"><c r="A2" t="inlineStr"><is><t>Form #{{$index}}</t></is></c></row>
+                    <row r="3"><c r="A3" t="inlineStr"><is><t>{{Code}}</t></is></c><c r="B3" t="inlineStr"><is><t>{{Name}}</t></is></c></row>
+                    <row r="4"><c r="A4" t="inlineStr"><is><t>{{Details.Label}}</t></is></c><c r="B4" t="inlineStr"><is><t>{{Details.Amount}}</t></is></c></row>
+                    <row r="5"><c r="A5" t="inlineStr"><is><t>Total</t></is></c><c r="B5" t="inlineStr"><is><t>{{Total}}</t></is></c></row>
+                    <row r="6"><c r="A6" t="inlineStr"><is><t>Approved</t></is></c></row>
+                    <row r="7"><c r="A7" t="inlineStr"><is><t>{{/Records}}</t></is></c></row>
+                  </sheetData>
+                  <mergeCells count="2"><mergeCell ref="A2:C2"/><mergeCell ref="A6:C6"/></mergeCells>
+                </worksheet>
+                """);
+
+        const int recordCount = 1_000;
+        var records = Enumerable.Range(1, recordCount).Select(i => new
+        {
+            Code = $"EMP-{i:D4}",
+            Name = $"Employee {i}",
+            Total = i * 1_000m,
+            Details = new[]
+            {
+                new { Label = "Base", Amount = i * 700m },
+                new { Label = "Bonus", Amount = i * 300m }
+            }
+        }).ToList();
+
+        System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+        RenderedWorkbook wb = SheetTemplate.Render(template, new { Records = records });
+        byte[] xlsxBytes = wb.ToExcelBytes();
+        sw.Stop();
+
+        Assert.True(xlsxBytes.Length > 0);
+        // Previously O(N^2) in TableRowRepeater scanning 6,000+ emitted rows would take many seconds; now strictly linear O(N)
+        Assert.True(sw.ElapsedMilliseconds < 5_000, $"1,000 multi-row blocks took too long: {sw.ElapsedMilliseconds} ms.");
+
+        XlsxPackage pkg = XlsxPackage.Load(xlsxBytes);
+        XDocument doc = pkg.LoadPartXml("xl/worksheets/sheet1.xml")!;
+        XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(doc.Root!);
+        Assert.Equal("999", doc.Root!.Element(ns + "rowBreaks")!.Attribute("count")?.Value);
+    }
+
+    [Fact]
+    public void FitPageBreakSectionsToOnePage_PreventsTrailingRowSpilloverAcrossTallFormBlocks()
+    {
+        byte[] template = BuildMinimalWorkbook(
+            sheetXml: """
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <dimension ref="A1:B6"/>
+                  <sheetData>
+                    <row r="1"><c r="A1" t="inlineStr"><is><t>{{#Forms:pagebreak}}</t></is></c></row>
+                    <row r="2" ht="40" customHeight="1"><c r="A2" t="inlineStr"><is><t>Form #{{$index}} - {{Title}}</t></is></c></row>
+                    <row r="3" ht="40" customHeight="1"><c r="A3" t="inlineStr"><is><t>{{Lines.Label}}</t></is></c><c r="B3" t="inlineStr"><is><t>{{Lines.Val}}</t></is></c></row>
+                    <row r="4" ht="50" customHeight="1"><c r="A4" t="inlineStr"><is><t>Signature Space</t></is></c></row>
+                    <row r="5" ht="25" customHeight="1"><c r="A5" t="inlineStr"><is><t>Approved by:</t></is></c></row>
+                    <row r="6"><c r="A6" t="inlineStr"><is><t>{{/Forms}}</t></is></c></row>
+                  </sheetData>
+                  <pageMargins left="0.5" right="0.5" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>
+                  <pageSetup paperSize="9" orientation="portrait"/>
+                </worksheet>
+                """);
+
+        // Form 1 has 5 lines (fits naturally), Form 2 has 20 lines (915pt > 733pt printable height -> spills without FitPageBreakSectionsToOnePage!)
+        var model = new
+        {
+            Forms = new[]
+            {
+                new { Title = "Short", Lines = Enumerable.Range(1, 5).Select(i => new { Label = $"Item {i}", Val = i * 100 }).ToList() },
+                new { Title = "Tall", Lines = Enumerable.Range(1, 20).Select(i => new { Label = $"Item {i}", Val = i * 100 }).ToList() },
+                new { Title = "Normal", Lines = Enumerable.Range(1, 8).Select(i => new { Label = $"Item {i}", Val = i * 100 }).ToList() }
+            }
+        };
+
+        RenderedWorkbook wb = SheetTemplate.Render(template, model);
+        FontRegistry fonts = new FontRegistry().UseSystemFonts();
+
+        // Default behavior spills the 20-line tall block onto an extra page (> 3 pages)
+        PdfDocument defaultPdf = wb.ToPdfDocument(new PdfExportOptions
+        {
+            Fonts = fonts,
+            FitToPagesWide = true,
+            FitPageBreakSectionsToOnePage = false
+        });
+        Assert.True(defaultPdf.Pages.Count > 3, $"Expected tall block to spill when FitPageBreakSectionsToOnePage=false, got {defaultPdf.Pages.Count} pages.");
+
+        // With FitPageBreakSectionsToOnePage=true, all 3 forms MUST stay strictly 1 form per page (EXACTLY 3 pages!)
+        PdfDocument fittedPdf = wb.ToPdfDocument(new PdfExportOptions
+        {
+            Fonts = fonts,
+            FitToPagesWide = true,
+            FitPageBreakSectionsToOnePage = true
+        });
+        Assert.Equal(3, fittedPdf.Pages.Count);
+    }
+
     private static string GetCellString(XDocument doc, XNamespace ns, string cellRef, SharedStringTable sst)
     {
         XElement? cell = FindCell(doc, ns, cellRef);

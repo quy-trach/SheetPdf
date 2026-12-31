@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
+using System.Text;
 using System.Xml.Linq;
 using SheetPdf.Bridge;
 using SheetPdf.OpenXml;
@@ -866,6 +868,108 @@ public sealed class DynamicExcelFeaturesTests
     private sealed class DerivedShadowed : BaseShadowed
     {
         public new string Value { get; set; } = "Derived";
+    }
+
+    [Fact]
+    public void AutoFitColumns_UnwrappedMultilineAndRomanNumerals_MeasuresFullSingleLineWidth()
+    {
+        byte[] template = CreateMinimalWorkbookWithCustomSheet(
+            """<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>""");
+        const string multiLineText = "A01 - Alpha,\nA02 - Beta,\nAZZ - Gamma,\nV01 - Delta";
+
+        byte[] outBytes = SheetTemplate.Render(template, new { })
+            .SetCell(1, 1, multiLineText, new CellStyle { WrapText = false })
+            .SetCell(1, 2, multiLineText, new CellStyle { WrapText = true })
+            .SetCell(1, 3, "B130 - Specialist Level Ⅲ")
+            .AutoFitColumns(minWidth: 8, maxWidth: 255)
+            .ToExcelBytes();
+
+        XlsxPackage pkg = XlsxPackage.Load(outBytes);
+        XDocument doc = pkg.LoadPartXml("xl/worksheets/sheet1.xml")!;
+        XNamespace ns = OpenXmlNamespaces.GetSpreadsheetNamespace(doc.Root!);
+        Dictionary<int, double> widths = ReadColumnWidths(doc.Root!, ns);
+
+        // Unwrapped cell renders on 1 continuous horizontal line in Excel -> much wider than wrapped cell
+        Assert.True(widths[1] > 45.0, $"Expected unwrapped multiline col width > 45, got {widths[1]}");
+        Assert.True(widths[1] > widths[2] * 2.0, $"Expected unwrapped width ({widths[1]}) > 2x wrapped width ({widths[2]}).");
+        Assert.True(widths[3] >= 25.0, $"Expected Roman numeral width >= 25, got {widths[3]}");
+    }
+
+    [Fact]
+    public void AutoFitColumns_ManyMergedCells_CompletesInLinearTime()
+    {
+        StringBuilder rowsXml = new();
+        StringBuilder mergesXml = new();
+        const int rowCount = 2_000;
+        for (int r = 1; r <= rowCount; r++)
+        {
+            rowsXml.Append(CultureInfo.InvariantCulture, $"<row r=\"{r}\"><c r=\"A{r}\" t=\"inlineStr\"><is><t>Merged Title {r}</t></is></c><c r=\"C{r}\" t=\"inlineStr\"><is><t>Detail Value {r}</t></is></c></row>");
+            mergesXml.Append(CultureInfo.InvariantCulture, $"<mergeCell ref=\"A{r}:B{r}\"/><mergeCell ref=\"D{r}:E{r}\"/>");
+        }
+
+        string sheetXml = $"""
+            <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+              <dimension ref="A1:E{rowCount}"/>
+              <sheetData>{rowsXml}</sheetData>
+              <mergeCells count="{rowCount * 2}">{mergesXml}</mergeCells>
+            </worksheet>
+            """;
+
+        byte[] template = CreateMinimalWorkbookWithCustomSheet(sheetXml);
+        Stopwatch sw = Stopwatch.StartNew();
+        byte[] outBytes = SheetTemplate.Render(template, new { })
+            .AutoFitColumns(minWidth: 8, maxWidth: 80)
+            .AutoFitRows()
+            .ToExcelBytes();
+        sw.Stop();
+
+        Assert.True(outBytes.Length > 0);
+        Assert.True(sw.ElapsedMilliseconds < 5_000, $"AutoFit with 4,000 merges took too long: {sw.ElapsedMilliseconds} ms.");
+    }
+
+    private static byte[] CreateMinimalWorkbookWithCustomSheet(string sheetXml)
+    {
+        using MemoryStream ms = new();
+        using (ZipArchive zip = new(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            WriteTextEntry(zip, "[Content_Types].xml", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                  <Default Extension="xml" ContentType="application/xml"/>
+                  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+                  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                </Types>
+                """);
+            WriteTextEntry(zip, "_rels/.rels", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+                </Relationships>
+                """);
+            WriteTextEntry(zip, "xl/workbook.xml", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                  <sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>
+                </workbook>
+                """);
+            WriteTextEntry(zip, "xl/_rels/workbook.xml.rels", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+                </Relationships>
+                """);
+            WriteTextEntry(zip, "xl/worksheets/sheet1.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" + sheetXml);
+        }
+
+        return ms.ToArray();
+    }
+
+    private static void WriteTextEntry(ZipArchive zip, string path, string content)
+    {
+        ZipArchiveEntry entry = zip.CreateEntry(path, CompressionLevel.Fastest);
+        using StreamWriter writer = new(entry.Open(), new UTF8Encoding(false));
+        writer.Write(content);
     }
 
     private static int GetCellStyleIndex(XDocument doc, XNamespace ns, string cellRef)
