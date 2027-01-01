@@ -1,10 +1,20 @@
 # SheetPdf
 
+[![NuGet](https://img.shields.io/nuget/v/SheetPdf.svg)](https://www.nuget.org/packages/SheetPdf)
+[![CI](https://github.com/quy-trach/SheetPdf/actions/workflows/ci.yml/badge.svg)](https://github.com/quy-trach/SheetPdf/actions/workflows/ci.yml)
+[![License: MPL-2.0](https://img.shields.io/badge/License-MPL--2.0-blue.svg)](https://github.com/quy-trach/SheetPdf/blob/main/LICENSE)
+
 **A pure C# (`.NET 8 LTS` & `.NET 10`) library for reading/writing Excel (`.xlsx`) and generating PDF (`ISO 32000`) with no external NuGet dependencies — licensed under `MPL-2.0`.**
 
 SheetPdf is built directly on the .NET Base Class Library (`ZipArchive`, `System.Xml.Linq`, `XmlWriter`, `ZLibStream`, `BinaryPrimitives`, `Span<T>`). It does not depend on `SkiaSharp`, `libgdiplus`, native binaries, headless browsers, or LibreOffice, so it runs consistently on Windows, Linux (including Alpine containers), and macOS.
 
-> **Version:** `v1.1.1` — Multi-targeted for `.NET 8 LTS` and `.NET 10`, covered by 173 automated tests per target framework (346 total test runs). Includes dynamic cell styling, column/row AutoFit, streaming flush for large patched sheets, wrapped/clipped PDF text boxes, horizontal page breaks, multi-row repeating template blocks, and per-section PDF page fitting (`FitPageBreakSectionsToOnePage`). See [`CHANGELOG.md`](CHANGELOG.md) and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+> **Version:** `v1.1.1` — Multi-targeted for `.NET 8 LTS` and `.NET 10`, covered by 173 automated tests per target framework (346 total test runs). Includes dynamic cell styling, column/row AutoFit, streaming flush for large patched sheets, wrapped/clipped PDF text boxes, horizontal page breaks, multi-row repeating template blocks, and per-section PDF page fitting (`FitPageBreakSectionsToOnePage`). See [`CHANGELOG.md`](https://github.com/quy-trach/SheetPdf/blob/main/CHANGELOG.md) and [`docs/ARCHITECTURE.md`](https://github.com/quy-trach/SheetPdf/blob/main/docs/ARCHITECTURE.md).
+
+### Sample Output (`.xlsx` -> `.pdf`)
+
+Generated directly by `SheetPdf v1.1.1` in pure C# with no external NuGet dependencies (dynamic `CellStyle` borders/fills, `$#,##0.00` number formatting, `AutoFitRows`, `FitToPagesWide`, and TrueType Unicode + font fallback across English, German, Vietnamese, Japanese, Traditional Chinese, Swedish, French, Polish, and Portuguese — **6.1 KB `.xlsx` / 76.4 KB `.pdf`** with embedded subsetted fonts):
+
+![Sample international multilingual PDF output rendered by SheetPdf v1.1.1](https://raw.githubusercontent.com/quy-trach/SheetPdf/main/docs/assets/sample-report-pdf.png)
 
 ---
 
@@ -89,7 +99,7 @@ ExcelExporter.Write(orders, "orders.xlsx", new ExcelExportOptions
 });
 ```
 
-### 4. Enterprise Excel Import with Structured Validation
+### 4. Structured Excel Import with Validation
 
 ```csharp
 using SheetPdf;
@@ -262,12 +272,12 @@ dotnet run --project benchmarks/SheetPdf.Benchmarks -c Release -- --quick
 
 ## Documentation
 
-- [Changelog (`CHANGELOG.md`)](CHANGELOG.md)
-- [Architecture & Internals (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)
-- [Technical Specification (`docs/SPEC.md`)](docs/SPEC.md)
-- [Roadmap & Scope Firewall (`docs/ROADMAP.md`)](docs/ROADMAP.md)
-- [Execution Plan & Progress (`docs/PLAN.md`)](docs/PLAN.md)
+- [Changelog (`CHANGELOG.md`)](https://github.com/quy-trach/SheetPdf/blob/main/CHANGELOG.md)
+- [Architecture & Internals (`docs/ARCHITECTURE.md`)](https://github.com/quy-trach/SheetPdf/blob/main/docs/ARCHITECTURE.md)
+- [Technical Specification (`docs/SPEC.md`)](https://github.com/quy-trach/SheetPdf/blob/main/docs/SPEC.md)
+- [Roadmap & Scope Firewall (`docs/ROADMAP.md`)](https://github.com/quy-trach/SheetPdf/blob/main/docs/ROADMAP.md)
+- [Execution Plan & Progress (`docs/PLAN.md`)](https://github.com/quy-trach/SheetPdf/blob/main/docs/PLAN.md)
 
 ## License
 
-Released under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE) starting from `v1.1.0` (`v1.0.0` was released under MIT). You can freely use SheetPdf in open-source or closed-source commercial applications; if you modify SheetPdf's own source files, those file-level modifications must be shared under MPL-2.0.
+Released under the [Mozilla Public License 2.0 (MPL-2.0)](https://github.com/quy-trach/SheetPdf/blob/main/LICENSE) starting from `v1.1.0` (`v1.0.0` was released under MIT). You can freely use SheetPdf in open-source or closed-source commercial applications; if you modify SheetPdf's own source files, those file-level modifications must be shared under MPL-2.0.
