@@ -14,7 +14,8 @@
 | **Phase 2** — Pure C# PDF + Unicode | `v0.2.0` | 3 weeks (+4d buffer) | Multilingual PDF (VI + Traditional CN + EN) renders & copies cleanly in Chrome, Adobe, Foxit; < 200 KB | Completed |
 | **Phase 3** — Unified Excel $\rightarrow$ PDF Bridge | `v0.3.0` | 2 weeks (+3d buffer) | Single API emits `.xlsx` & `.pdf`; PDF matches $\ge 90\%$ of Excel A4 Print Preview | Completed |
 | **Phase 4** — NuGet, CI & Migration | `v1.0.0` | 1.5 weeks | Win+Linux CI green, benchmarks published, production ASP.NET Core validation, NuGet release | Completed |
-| **Phase 5** — Enterprise Scale & Multi-Targeting | `v1.1.0` | 1 week | Streaming 783k-cell flush, dynamic `CellStyle` & AutoFit, `DrawTextInBox`, `<rowBreaks>`, multi-row block repeat, `net8.0;net10.0` dual-target `.nupkg` | Completed |
+| **Phase 5** — Large-Sheet Throughput & Multi-Targeting | `v1.1.0` / `v1.1.1` | 1 week | Streaming 783k-cell flush, dynamic `CellStyle` & AutoFit, `DrawTextInBox`, `<rowBreaks>`, multi-row block repeat, `net8.0;net10.0` dual-target `.nupkg`, `O(N)` scalability fixes | Completed |
+| **Phase 6** — Modular Architecture & Typed Formulas | `v1.2.0` | Iterative | One-way layer dependency test in `ArchitectureTests`, incremental split of `>800`-line files, typed `FormulaValue` evaluator passing on `net8.0` & `net10.0` | Planned |
 
 ---
 
@@ -29,7 +30,7 @@
 - [x] **Step 1.1 (OpenXML Anatomy):** `ZipArchive` `.xlsx` package loader/saver, `workbook.xml`, `sharedStrings.xml` (ignoring `<rPh>`/`<phoneticPr>`), `styles.xml`, `sheet*.xml`.
 - [x] **Step 1.2 (Blueprint, Single Values & Rich Text):** `SheetTemplate.Compile`, Cross-Run Text Mapping, native Number/Date/Bool preservation, `xml:space="preserve"`, `.SetCell`, `.ReplaceText`, `AllowSmartMarkers` (`&=...`).
 - [x] **Step 1.3 (Table Row Repeating & Formula Safety):** `{{Items.Field}}` row duplication, coordinate + `mergeCells` + `Print_Area` + `drawing1.xml` shifting, formula expansion (`=C5*D5`, `=SUM(E5:E5)`), `calcChain.xml` removal + `fullCalcOnLoad="1"`.
-- [x] **Step 1.4 (Formatters & Enterprise Import):** `date`, `number`, `currency`, `vi_words`, `en_words`, `ITemplateFormatter`; `ExcelImporter.Read<T>` returning `ImportResult<T>`, `HeaderRow`/`DataStartRow`, `ValidateHeaders`, leading-zero preservation, dual date parsing.
+- [x] **Step 1.4 (Formatters & Structured Import):** `date`, `number`, `currency`, `vi_words`, `en_words`, `ITemplateFormatter`; `ExcelImporter.Read<T>` returning `ImportResult<T>`, `HeaderRow`/`DataStartRow`, `ValidateHeaders`, leading-zero preservation, dual date parsing.
 - [x] **Step 1.5 (Template-Free Code-First Excel Export):** `ExcelExporter.Write<T>` & `WriteSheets` (`filePath`/`Stream`/`byte[]`), shared `[ExcelColumn]` metadata, automatic CJK/Vietnamese column auto-fit, styled header + thin grid borders, frozen header pane, AutoFilter, native Number/OADate/Text typing.
 
 ### Phase 2 — Pure C# PDF Core + Multilingual Unicode (`v0.2.0`)
@@ -45,14 +46,19 @@
 
 ### Phase 4 — Packaging, CI & Production Migration (`v1.0.0`)
 - [x] **Step 4.1:** Automated 5,000-row & 32-thread concurrency/locale stress tests, 100k-row Excel & 20k-row PDF benchmark harness (`benchmarks/SheetPdf.Benchmarks`), PDF hot-path allocation optimization (-64% GC alloc / +37% speed), Win+Linux CI smoke & pack verification, international `README.md`, and `docs/ARCHITECTURE.md`.
-- [x] **Step 4.2:** Real-world ASP.NET Core production validation across 16 enterprise templates (replaced commercial Excel/PDF engine, removed startup warmup & `SemaphoreSlim(3)` lock, added `PdfExportOptions.SheetIndex` & `WrapOverflowingCells` from live visual audit).
+- [x] **Step 4.2:** Real-world ASP.NET Core validation across 16 report templates (replaced commercial Excel/PDF engine, removed startup warmup & `SemaphoreSlim(3)` lock, added `PdfExportOptions.SheetIndex` & `WrapOverflowingCells` from live visual audit).
 - [x] **Step 4.3:** Bump package version to `1.0.0`, author `CHANGELOG.md`, verify `SheetPdf.1.0.0.nupkg`, and tag `v1.0.0`.
 
-### Phase 5 — Enterprise Throughput, Layout & `.NET 8` Multi-Targeting (`v1.1.0`)
+### Phase 5 — Large-Sheet Throughput, Layout & `.NET 8` Multi-Targeting (`v1.1.0` / `v1.1.1`)
 - [x] **Step 5.1 (Dynamic Excel Styling, AutoFit & Streaming Flush):** Added `CellStyle`, `DynamicStyleComposer`, `WorksheetPatchBuffer`, `WorksheetAutoFitter`, `WorksheetStreamingSerializer`, compiled `DataBinder` getters, `TemplateRowPlan`, and streaming `SharedStringTable` (783,174 dynamic cells in 554 ms); deep-audited and hardened in `5.1.1`.
 - [x] **Step 5.2 (PDF Text Boxes, Page Breaks, Multi-Row Blocks & `.NET 8`):** Added `PdfPageCanvas.DrawTextInBox`/`MeasureTextBoxHeight`, `AddHorizontalPageBreak`/`<rowBreaks>` + PDF pagination support, `MultiRowBlockRepeater` (`{{#Collection[:pagebreak]}}...{{/Collection}}`), and `net8.0;net10.0` multi-targeting; deep-audited and hardened in `5.2.1` (169 tests passing on both `.NET 8` and `.NET 10`).
 - [x] **Step 5.3 (Release `v1.1.0`):** Bump version to `1.1.0`, update `README.md`, `CHANGELOG.md`, `docs/PLAN.md`, verify dual-target `SheetPdf.1.1.0.nupkg`, and tag `v1.1.0`.
 - [x] **Step 5.4 (Patch `v1.1.1` — Scalability, AutoFit & Page-Break Fit):** Eliminate `O(N^2)` row/merge scans in `TableRowRepeater`, `MultiRowBlockRepeater`, and `WorksheetAutoFitter`; fix unwrapped `\n` & Roman numeral AutoFit widths; add PDF text wrap/measure cache and `PdfExportOptions.FitPageBreakSectionsToOnePage` (173 tests passing on both `.NET 8` and `.NET 10`).
+
+### Phase 6 — Modular Architecture & Typed Formula Engine (`v1.2.0`)
+- [ ] **Step 6.0 (Architecture Guard & Incremental Modularization):** Add one-way layer dependency tests in `ArchitectureTests` (preventing `OpenXml` and `Pdf` internals from referencing `Template`, `Bridge`, `Import`, or `Export`), then split oversized internal files (`>800` lines) in small, reviewable steps starting with `ExcelFormulaEvaluator.cs`.
+- [ ] **Step 6.1 (Typed `FormulaValue` & Common Functions):** Evolve `ExcelFormulaEvaluator` from nullable `double?` to a typed `FormulaValue` (number, text, boolean, empty/error) so string-returning `IF`/`IFERROR` and additional everyday worksheet functions evaluate cleanly during `.ToPdf()`.
+- [ ] **Step 6.2 (Measured Performance & `v1.2.0` Release):** Profile large multi-thousand-row Excel-to-PDF workloads, apply only measured low-risk improvements, and verify zero-warning `net8.0;net10.0` builds and tests before tagging `v1.2.0`.
 
 ---
 
@@ -98,7 +104,7 @@ If a phase exceeds its allocated buffer (3–4 days), **do not slip indefinitely
 | Formula lexer/rewriter (`=D10*E10`, `=SUM(F10:F14)`, `Print_Area` shifting) | `src/SheetPdf/Template/FormulaShifter.cs` |
 | Repeating table row expander (`mergeCells`, `<dimension>`, `drawing*.xml` anchors) | `src/SheetPdf/Template/TableRowRepeater.cs` |
 | Public `SheetTemplate`, `CompiledSheetTemplate`, `RenderedWorkbook` | `src/SheetPdf/Template/SheetTemplate.cs` |
-| Enterprise `.xlsx` importer (`[ExcelColumn]`, `ExcelImportOptions`, `ImportResult<T>`) | `src/SheetPdf/Import/ExcelColumnAttribute.cs`, `ExcelImportOptions.cs`, `ImportResult.cs`, `ExcelImporter.cs` |
+| Structured `.xlsx` importer (`[ExcelColumn]`, `ExcelImportOptions`, `ImportResult<T>`) | `src/SheetPdf/Import/ExcelColumnAttribute.cs`, `ExcelImportOptions.cs`, `ImportResult.cs`, `ExcelImporter.cs` |
 | Template-free code-first `.xlsx` exporter (`ExcelExporter`, `ExcelExportOptions`, `ExcelSheetData`) | `src/SheetPdf/Export/ExcelExporter.cs`, `ExcelExportOptions.cs`, `ExcelSheetData.cs` |
 | PDF public geometry, color, font, and metadata primitives | `src/SheetPdf/Pdf/PdfTypes.cs`, `PdfStandardFontMetrics.cs` |
 | Culture-invariant PDF formatting & low-level ISO 32000 `%PDF-1.4` binary writer (`ZLibStream`, `xref`) | `src/SheetPdf/Pdf/PdfFormatting.cs`, `PdfWriter.cs` |
@@ -115,4 +121,4 @@ If a phase exceeds its allocated buffer (3–4 days), **do not slip indefinitely
 | Multi-row repeating template block expander (`{{#Collection[:pagebreak]}}...{{/Collection}}`) | `src/SheetPdf/Template/MultiRowBlockRepeater.cs` |
 | Stress, 32-thread concurrency, and `vi-VN` culture-invariance test suite | `tests/SheetPdf.Tests/StressAndConcurrencyTests.cs` |
 | Dynamic Excel style/AutoFit/streaming and PDF text-box/page-break/multi-block test suites | `tests/SheetPdf.Tests/DynamicExcelFeaturesTests.cs`, `PdfTextBoxAndMultiBlockTests.cs` |
-| Zero-dependency enterprise benchmark runner (up to 100k Excel / 20k PDF rows) | `benchmarks/SheetPdf.Benchmarks/Program.cs` |
+| Zero-dependency benchmark runner (up to 100k Excel / 20k PDF rows) | `benchmarks/SheetPdf.Benchmarks/Program.cs` |
