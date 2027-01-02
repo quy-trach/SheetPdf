@@ -222,6 +222,129 @@ public sealed class FormulaEvaluatorTests
         Assert.Equal("VN001", eval.TryEvaluateValue(sheet, CellAddress.Parse("I3"))?.TextValue);
     }
 
+    [Fact]
+    public void FormulaFunctions_EvaluatesCountIfAndSumIf()
+    {
+        string rowsXml = """
+            <row r="1">
+              <c r="A1" t="inlineStr"><is><t>Paid</t></is></c>
+              <c r="B1"><v>100</v></c>
+            </row>
+            <row r="2">
+              <c r="A2" t="inlineStr"><is><t>paid-vip</t></is></c>
+              <c r="B2"><v>250</v></c>
+            </row>
+            <row r="3">
+              <c r="A3" t="inlineStr"><is><t>Void</t></is></c>
+              <c r="B3"><v>50</v></c>
+            </row>
+            <row r="4">
+              <c r="B4"><v>75</v></c>
+            </row>
+            <row r="5">
+              <c r="A5" t="inlineStr"><is><t>A*1</t></is></c>
+              <c r="B5"><v>300</v></c>
+            </row>
+            <row r="6">
+              <c r="A6" t="inlineStr"><is><t>Paid</t></is></c>
+              <c r="B6" t="inlineStr"><is><t>N/A</t></is></c>
+            </row>
+            <row r="7">
+              <c r="A7" t="inlineStr"><is><t>Paid</t></is></c>
+              <c r="D1"><f>COUNTIF(A1:A6,"paid")</f></c>
+              <c r="D2"><f>COUNTIF(A1:A6,"paid*")</f></c>
+              <c r="D3"><f>COUNTIF(A1:A6,"a~*?")</f></c>
+              <c r="D4"><f>COUNTIF(A1:A6,"")</f></c>
+              <c r="D5"><f>COUNTIF(A1:A6,"&lt;&gt;")</f></c>
+              <c r="D6"><f>COUNTIF(B1:B6,"&gt;=100")</f></c>
+              <c r="D7"><f>COUNTIF(A1:A6,A7)</f></c>
+              <c r="E1"><f>SUMIF(B1:B6,"&gt;100")</f></c>
+              <c r="E2"><f>SUMIF(A1:A6,"paid*",B1:B6)</f></c>
+              <c r="E3"><f>SUMIF(A1:A6,"",B1:B6)</f></c>
+              <c r="E4"><f>SUMIF(A1:A6,"&lt;&gt;Void",B1:B6)</f></c>
+              <c r="E5"><f>SUMIF(A1:A6,"Paid",B1)</f></c>
+              <c r="E6"><f>SUMIF(A1:A1048576,"Paid",B1:B1048576)</f></c>
+              <c r="E7"><f>COUNTIF(A1:A1048576,"")</f></c>
+            </row>
+            """;
+
+        using MemoryStream ms = CreateSingleSheetWorkbook(rowsXml);
+        WorkbookStructure wb = WorkbookStructure.Load(XlsxPackage.Load(ms));
+        WorksheetDescriptor sheet = wb.GetWorksheet("Sheet1");
+        ExcelFormulaEvaluator eval = new(wb);
+
+        Assert.Equal(2.0, eval.TryEvaluate(sheet, CellAddress.Parse("D1")));
+        Assert.Equal(3.0, eval.TryEvaluate(sheet, CellAddress.Parse("D2")));
+        Assert.Equal(1.0, eval.TryEvaluate(sheet, CellAddress.Parse("D3")));
+        Assert.Equal(1.0, eval.TryEvaluate(sheet, CellAddress.Parse("D4")));
+        Assert.Equal(5.0, eval.TryEvaluate(sheet, CellAddress.Parse("D5")));
+        Assert.Equal(3.0, eval.TryEvaluate(sheet, CellAddress.Parse("D6")));
+        Assert.Equal(2.0, eval.TryEvaluate(sheet, CellAddress.Parse("D7")));
+
+        Assert.Equal(550.0, eval.TryEvaluate(sheet, CellAddress.Parse("E1")));
+        Assert.Equal(350.0, eval.TryEvaluate(sheet, CellAddress.Parse("E2")));
+        Assert.Equal(75.0, eval.TryEvaluate(sheet, CellAddress.Parse("E3")));
+        Assert.Equal(725.0, eval.TryEvaluate(sheet, CellAddress.Parse("E4")));
+        Assert.Equal(100.0, eval.TryEvaluate(sheet, CellAddress.Parse("E5")));
+        Assert.Equal(100.0, eval.TryEvaluate(sheet, CellAddress.Parse("E6")));
+        Assert.Equal(1_048_570.0, eval.TryEvaluate(sheet, CellAddress.Parse("E7")));
+    }
+
+    [Fact]
+    public void FormulaFunctions_EvaluatesCountIfsAndSumIfs()
+    {
+        string rowsXml = """
+            <row r="1">
+              <c r="A1" t="inlineStr"><is><t>North</t></is></c>
+              <c r="B1" t="inlineStr"><is><t>Paid</t></is></c>
+              <c r="C1"><v>100</v></c>
+            </row>
+            <row r="2">
+              <c r="A2" t="inlineStr"><is><t>North</t></is></c>
+              <c r="B2" t="inlineStr"><is><t>Pending</t></is></c>
+              <c r="C2"><v>250</v></c>
+            </row>
+            <row r="3">
+              <c r="A3" t="inlineStr"><is><t>South</t></is></c>
+              <c r="B3" t="inlineStr"><is><t>Paid</t></is></c>
+              <c r="C3"><v>300</v></c>
+            </row>
+            <row r="4">
+              <c r="A4" t="inlineStr"><is><t>North</t></is></c>
+              <c r="B4" t="inlineStr"><is><t>Paid</t></is></c>
+              <c r="C4"><v>150</v></c>
+            </row>
+            <row r="5">
+              <c r="C5"><v>90</v></c>
+            </row>
+            <row r="6">
+              <c r="E1"><f>COUNTIFS(A1:A5,"North",B1:B5,"Paid")</f></c>
+              <c r="E2"><f>COUNTIFS(A1:A5,"North",C1:C5,"&gt;=150")</f></c>
+              <c r="E3"><f>COUNTIFS(A1:A1048576,"",B1:B1048576,"")</f></c>
+              <c r="E4"><f>COUNTIFS(A1:A1048576,"",C1:C1048576,"&gt;0")</f></c>
+              <c r="E5"><f>SUMIFS(C1:C5,A1:A5,"North",B1:B5,"Paid")</f></c>
+              <c r="E6"><f>SUMIFS(C1:C1048576,A1:A1048576,"North",C1:C1048576,"&gt;100")</f></c>
+              <c r="E7"><f>SUMIFS(C1:C5,A1:A5,"",B1:B5,"")</f></c>
+              <c r="E8"><f>SUMIFS(C1:C5,A1:A4,"North")</f></c>
+            </row>
+            """;
+
+        using MemoryStream ms = CreateSingleSheetWorkbook(rowsXml);
+        WorkbookStructure wb = WorkbookStructure.Load(XlsxPackage.Load(ms));
+        WorksheetDescriptor sheet = wb.GetWorksheet("Sheet1");
+        ExcelFormulaEvaluator eval = new(wb);
+
+        Assert.Equal(2.0, eval.TryEvaluate(sheet, CellAddress.Parse("E1")));
+        Assert.Equal(2.0, eval.TryEvaluate(sheet, CellAddress.Parse("E2")));
+        Assert.Equal(1_048_572.0, eval.TryEvaluate(sheet, CellAddress.Parse("E3")));
+        Assert.Equal(1.0, eval.TryEvaluate(sheet, CellAddress.Parse("E4")));
+        Assert.Equal(250.0, eval.TryEvaluate(sheet, CellAddress.Parse("E5")));
+        Assert.Equal(400.0, eval.TryEvaluate(sheet, CellAddress.Parse("E6")));
+        Assert.Equal(90.0, eval.TryEvaluate(sheet, CellAddress.Parse("E7")));
+        // Mismatched range dimensions must fail cleanly (null) rather than misaligning rows.
+        Assert.Null(eval.TryEvaluate(sheet, CellAddress.Parse("E8")));
+    }
+
     private static MemoryStream CreateSingleSheetWorkbook(string sheetDataRowsXml)
     {
         MemoryStream ms = new();
