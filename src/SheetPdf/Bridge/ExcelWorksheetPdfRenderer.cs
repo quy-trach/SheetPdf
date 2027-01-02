@@ -22,7 +22,7 @@ internal sealed class ExcelWorksheetPdfRenderer
     public static PdfDocument Render(
         WorkbookStructure workbook,
         PdfExportOptions? options = null,
-        Func<WorksheetDescriptor, CellAddress, double?>? formulaValueResolver = null)
+        Func<WorksheetDescriptor, CellAddress, FormulaValue?>? formulaValueResolver = null)
     {
         ArgumentNullException.ThrowIfNull(workbook);
 
@@ -139,7 +139,7 @@ internal sealed class ExcelWorksheetPdfRenderer
         ExcelStyleSheet styleSheet,
         RenderFontCache? fonts,
         PdfExportOptions options,
-        Func<WorksheetDescriptor, CellAddress, double?>? formulaValueResolver)
+        Func<WorksheetDescriptor, CellAddress, FormulaValue?>? formulaValueResolver)
     {
         PaperSize paperSize = options.PaperSize ?? model.PageSetup.PaperSize;
         PageOrientation orientation = options.Orientation ?? model.PageSetup.Orientation;
@@ -267,7 +267,7 @@ internal sealed class ExcelWorksheetPdfRenderer
                     style,
                     options.Culture ?? CultureInfo.InvariantCulture,
                     formulaValueResolver,
-                    out bool isEvaluatedNumeric);
+                    out FormulaValueKind? evaluatedKind);
 
                 if (string.IsNullOrEmpty(display.Text))
                 {
@@ -275,7 +275,7 @@ internal sealed class ExcelWorksheetPdfRenderer
                 }
 
                 PdfColor textColor = display.ColorOverride ?? style.Font.Color;
-                PdfTextAlignment hAlign = ResolveHorizontalAlignment(style.Alignment.Horizontal, parsedCell, isEvaluatedNumeric);
+                PdfTextAlignment hAlign = ResolveHorizontalAlignment(style.Alignment.Horizontal, parsedCell, evaluatedKind);
                 double indentPt = style.Alignment.Indent * 6.0;
                 double fontSize = style.Font.SizePoints;
                 double innerWidth = Math.Max(4.0, spanWidth - (2.0 * CellPaddingHorizontalPt) - indentPt);
@@ -1652,10 +1652,10 @@ internal sealed class ExcelWorksheetPdfRenderer
         ParsedCell? cell,
         ExcelCellStyle style,
         CultureInfo culture,
-        Func<WorksheetDescriptor, CellAddress, double?>? formulaValueResolver,
-        out bool isEvaluatedNumeric)
+        Func<WorksheetDescriptor, CellAddress, FormulaValue?>? formulaValueResolver,
+        out FormulaValueKind? evaluatedKind)
     {
-        isEvaluatedNumeric = false;
+        evaluatedKind = null;
         if (cell is null)
         {
             return new FormattedCellDisplay(string.Empty, null);
@@ -1663,11 +1663,17 @@ internal sealed class ExcelWorksheetPdfRenderer
 
         if (!string.IsNullOrWhiteSpace(cell.Formula) && formulaValueResolver is not null)
         {
-            double? evaluated = formulaValueResolver(worksheet, cell.Address);
-            if (evaluated.HasValue)
+            FormulaValue? evaluated = formulaValueResolver(worksheet, cell.Address);
+            if (evaluated is { } value)
             {
-                isEvaluatedNumeric = true;
-                return ExcelValueFormatter.FormatNumeric(evaluated.Value, style.NumberFormatCode, style.IsDateFormat, culture);
+                evaluatedKind = value.Kind;
+                return value.Kind switch
+                {
+                    FormulaValueKind.Number => ExcelValueFormatter.FormatNumeric(value.NumberValue, style.NumberFormatCode, style.IsDateFormat, culture),
+                    FormulaValueKind.Boolean => new FormattedCellDisplay(value.BoolValue ? "TRUE" : "FALSE", null),
+                    FormulaValueKind.Text => new FormattedCellDisplay(value.TextValue, null),
+                    _ => new FormattedCellDisplay(string.Empty, null)
+                };
             }
         }
 
@@ -1677,20 +1683,24 @@ internal sealed class ExcelWorksheetPdfRenderer
     private static PdfTextAlignment ResolveHorizontalAlignment(
         ExcelHorizontalAlignment alignment,
         ParsedCell? cell,
-        bool isEvaluatedNumeric) =>
+        FormulaValueKind? evaluatedKind) =>
         alignment switch
         {
             ExcelHorizontalAlignment.Center or ExcelHorizontalAlignment.CenterContinuous => PdfTextAlignment.Center,
             ExcelHorizontalAlignment.Right => PdfTextAlignment.Right,
             ExcelHorizontalAlignment.Left or ExcelHorizontalAlignment.Justify or ExcelHorizontalAlignment.Distributed or ExcelHorizontalAlignment.Fill => PdfTextAlignment.Left,
-            ExcelHorizontalAlignment.General => isEvaluatedNumeric
-                ? PdfTextAlignment.Right
-                : cell?.Kind switch
+            ExcelHorizontalAlignment.General => evaluatedKind switch
+            {
+                FormulaValueKind.Number => PdfTextAlignment.Right,
+                FormulaValueKind.Boolean => PdfTextAlignment.Center,
+                FormulaValueKind.Text or FormulaValueKind.Empty => PdfTextAlignment.Left,
+                _ => cell?.Kind switch
                 {
                     OpenXmlCellKind.Number or OpenXmlCellKind.DateTime => PdfTextAlignment.Right,
                     OpenXmlCellKind.Boolean or OpenXmlCellKind.Error => PdfTextAlignment.Center,
                     _ => PdfTextAlignment.Left
-                },
+                }
+            },
             _ => PdfTextAlignment.Left
         };
 
