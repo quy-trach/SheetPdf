@@ -567,31 +567,54 @@ internal sealed class FormulaParser
             Consume(); // '!'
         }
 
-        if (Peek()?.Kind != FormulaTokenKind.Identifier || !CellAddress.TryParse(Peek()!.Text, out CellAddress start))
+        if (Peek()?.Kind != FormulaTokenKind.Identifier ||
+            Peek(1)?.Kind != FormulaTokenKind.Colon ||
+            Peek(2)?.Kind != FormulaTokenKind.Identifier)
         {
             _pos = saved;
             return false;
         }
 
-        Consume();
-        if (Peek()?.Kind != FormulaTokenKind.Colon)
+        string startText = Peek()!.Text;
+        string endText = Peek(2)!.Text;
+
+        if (CellAddress.TryParse(startText, out CellAddress start) &&
+            CellAddress.TryParse(endText, out CellAddress end))
         {
-            _pos = saved;
-            return false;
+            Consume();
+            Consume(); // ':'
+            Consume();
+            range = new CellRange(
+                new CellAddress(start.Row, start.Column),
+                new CellAddress(end.Row, end.Column));
+            return true;
         }
 
-        Consume(); // ':'
-        if (Peek()?.Kind != FormulaTokenKind.Identifier || !CellAddress.TryParse(Peek()!.Text, out CellAddress end))
+        if (TryParseWholeColumnToken(startText, out int startCol) &&
+            TryParseWholeColumnToken(endText, out int endCol))
         {
-            _pos = saved;
-            return false;
+            Consume();
+            Consume(); // ':'
+            Consume();
+            range = new CellRange(
+                new CellAddress(1, startCol),
+                new CellAddress(CellAddress.MaxRow, endCol));
+            return true;
         }
 
-        Consume();
-        range = new CellRange(
-            new CellAddress(start.Row, start.Column),
-            new CellAddress(end.Row, end.Column));
-        return true;
+        _pos = saved;
+        return false;
+    }
+
+    private static bool TryParseWholeColumnToken(string text, out int column)
+    {
+        ReadOnlySpan<char> span = text.AsSpan();
+        if (span.Length > 0 && span[0] == '$')
+        {
+            span = span[1..];
+        }
+
+        return CellAddress.TryColumnNameToIndex(span, out column);
     }
 
     private bool TryParseSingleCellReference(out string sheetName, out CellAddress address)

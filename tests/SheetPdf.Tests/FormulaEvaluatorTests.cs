@@ -64,7 +64,7 @@ public sealed class FormulaEvaluatorTests
               <c r="B1" t="inlineStr"><is><t>Approved</t></is></c>
               <c r="C1" t="b"><v>1</v></c>
               <c r="D1"><f>A1*2</f></c>
-              <c r="E1" t="str"><f>VLOOKUP(A1,A1:B1,2,FALSE)</f><v>Cached Text</v></c>
+              <c r="E1" t="str"><f>UNSUPPORTED_FN(A1)</f><v>Cached Text</v></c>
             </row>
             """;
 
@@ -343,6 +343,138 @@ public sealed class FormulaEvaluatorTests
         Assert.Equal(90.0, eval.TryEvaluate(sheet, CellAddress.Parse("E7")));
         // Mismatched range dimensions must fail cleanly (null) rather than misaligning rows.
         Assert.Null(eval.TryEvaluate(sheet, CellAddress.Parse("E8")));
+    }
+
+    [Fact]
+    public void FormulaParser_EvaluatesWholeColumnRanges()
+    {
+        string rowsXml = """
+            <row r="1">
+              <c r="A1" t="inlineStr"><is><t>Paid</t></is></c>
+              <c r="B1"><v>100</v></c>
+            </row>
+            <row r="2">
+              <c r="A2" t="inlineStr"><is><t>Open</t></is></c>
+              <c r="B2"><v>250</v></c>
+            </row>
+            <row r="3">
+              <c r="A3" t="inlineStr"><is><t>Paid</t></is></c>
+              <c r="B3"><v>300</v></c>
+            </row>
+            <row r="4">
+              <c r="D1"><f>SUM(B:B)</f></c>
+              <c r="D2"><f>COUNTIF(A:A,"Paid")</f></c>
+              <c r="D3"><f>SUMIF($A:$A,"Paid",$B:$B)</f></c>
+              <c r="D4"><f>SUMIFS(B:B,A:A,"Paid",B:B,"&gt;150")</f></c>
+            </row>
+            """;
+
+        using MemoryStream ms = CreateSingleSheetWorkbook(rowsXml);
+        WorkbookStructure wb = WorkbookStructure.Load(XlsxPackage.Load(ms));
+        WorksheetDescriptor sheet = wb.GetWorksheet("Sheet1");
+        ExcelFormulaEvaluator eval = new(wb);
+
+        Assert.Equal(650.0, eval.TryEvaluate(sheet, CellAddress.Parse("D1")));
+        Assert.Equal(2.0, eval.TryEvaluate(sheet, CellAddress.Parse("D2")));
+        Assert.Equal(400.0, eval.TryEvaluate(sheet, CellAddress.Parse("D3")));
+        Assert.Equal(300.0, eval.TryEvaluate(sheet, CellAddress.Parse("D4")));
+    }
+
+    [Fact]
+    public void FormulaFunctions_EvaluatesIndexAndMatch()
+    {
+        string rowsXml = """
+            <row r="1">
+              <c r="A1" t="inlineStr"><is><t>SKU-01</t></is></c>
+              <c r="B1" t="inlineStr"><is><t>Keyboard</t></is></c>
+              <c r="C1"><v>10</v></c>
+              <c r="D1"><v>300</v></c>
+            </row>
+            <row r="2">
+              <c r="A2" t="inlineStr"><is><t>SKU-02</t></is></c>
+              <c r="B2" t="inlineStr"><is><t>Monitor</t></is></c>
+              <c r="C2"><v>20</v></c>
+              <c r="D2"><v>200</v></c>
+            </row>
+            <row r="3">
+              <c r="A3" t="inlineStr"><is><t>SKU-03</t></is></c>
+              <c r="B3" t="inlineStr"><is><t>Mouse</t></is></c>
+              <c r="C3"><v>30</v></c>
+              <c r="D3"><v>100</v></c>
+            </row>
+            <row r="5">
+              <c r="F1"><f>MATCH("sku-02",A1:A3,0)</f></c>
+              <c r="F2"><f>MATCH("Mon*",B:B,0)</f></c>
+              <c r="F3"><f>MATCH(25,C1:C3,1)</f></c>
+              <c r="F4"><f>MATCH(250,D1:D3,-1)</f></c>
+              <c r="F5"><f>INDEX(A1:C3,2,2)</f></c>
+              <c r="F6"><f>INDEX(A1:D1,3)</f></c>
+              <c r="F7"><f>INDEX(B1:B3,MATCH("SKU-03",A1:A3,0))</f></c>
+              <c r="F8"><f>IFERROR(INDEX(B1:B3,MATCH("NONE",A1:A3,0)),"Not Found")</f></c>
+            </row>
+            """;
+
+        using MemoryStream ms = CreateSingleSheetWorkbook(rowsXml);
+        WorkbookStructure wb = WorkbookStructure.Load(XlsxPackage.Load(ms));
+        WorksheetDescriptor sheet = wb.GetWorksheet("Sheet1");
+        ExcelFormulaEvaluator eval = new(wb);
+
+        Assert.Equal(2.0, eval.TryEvaluate(sheet, CellAddress.Parse("F1")));
+        Assert.Equal(2.0, eval.TryEvaluate(sheet, CellAddress.Parse("F2")));
+        Assert.Equal(2.0, eval.TryEvaluate(sheet, CellAddress.Parse("F3")));
+        Assert.Equal(1.0, eval.TryEvaluate(sheet, CellAddress.Parse("F4")));
+        Assert.Equal("Monitor", eval.TryEvaluateValue(sheet, CellAddress.Parse("F5"))?.TextValue);
+        Assert.Equal(10.0, eval.TryEvaluate(sheet, CellAddress.Parse("F6")));
+        Assert.Equal("Mouse", eval.TryEvaluateValue(sheet, CellAddress.Parse("F7"))?.TextValue);
+        Assert.Equal("Not Found", eval.TryEvaluateValue(sheet, CellAddress.Parse("F8"))?.TextValue);
+    }
+
+    [Fact]
+    public void FormulaFunctions_EvaluatesVLookupExactAndApproximate()
+    {
+        string rowsXml = """
+            <row r="1">
+              <c r="A1" t="inlineStr"><is><t>SKU-01</t></is></c>
+              <c r="B1" t="inlineStr"><is><t>Keyboard</t></is></c>
+              <c r="C1"><v>45</v></c>
+              <c r="D1"><v>0</v></c>
+              <c r="E1" t="inlineStr"><is><t>Standard</t></is></c>
+            </row>
+            <row r="2">
+              <c r="A2" t="inlineStr"><is><t>SKU-02</t></is></c>
+              <c r="B2" t="inlineStr"><is><t>Monitor</t></is></c>
+              <c r="C2"><v>220</v></c>
+              <c r="D2"><v>100</v></c>
+              <c r="E2" t="inlineStr"><is><t>Silver</t></is></c>
+            </row>
+            <row r="3">
+              <c r="A3" t="inlineStr"><is><t>SKU-03</t></is></c>
+              <c r="B3" t="inlineStr"><is><t>Mouse</t></is></c>
+              <c r="C3"><v>25</v></c>
+              <c r="D3"><v>500</v></c>
+              <c r="E3" t="inlineStr"><is><t>Gold</t></is></c>
+            </row>
+            <row r="5">
+              <c r="G1"><f>VLOOKUP("sku-02",A1:C3,2,FALSE)</f></c>
+              <c r="G2"><f>VLOOKUP("SKU-0*",A:C,3,0)</f></c>
+              <c r="G3"><f>VLOOKUP(250,D1:E3,2,TRUE)</f></c>
+              <c r="G4"><f>VLOOKUP(600,D1:E3,2)</f></c>
+              <c r="G5"><f>VLOOKUP("SKU-01",A1:C3,4,FALSE)</f></c>
+              <c r="G6"><f>IFERROR(VLOOKUP("MISSING",A:C,2,FALSE),"N/A")</f></c>
+            </row>
+            """;
+
+        using MemoryStream ms = CreateSingleSheetWorkbook(rowsXml);
+        WorkbookStructure wb = WorkbookStructure.Load(XlsxPackage.Load(ms));
+        WorksheetDescriptor sheet = wb.GetWorksheet("Sheet1");
+        ExcelFormulaEvaluator eval = new(wb);
+
+        Assert.Equal("Monitor", eval.TryEvaluateValue(sheet, CellAddress.Parse("G1"))?.TextValue);
+        Assert.Equal(45.0, eval.TryEvaluate(sheet, CellAddress.Parse("G2")));
+        Assert.Equal("Silver", eval.TryEvaluateValue(sheet, CellAddress.Parse("G3"))?.TextValue);
+        Assert.Equal("Gold", eval.TryEvaluateValue(sheet, CellAddress.Parse("G4"))?.TextValue);
+        Assert.Null(eval.TryEvaluateValue(sheet, CellAddress.Parse("G5")));
+        Assert.Equal("N/A", eval.TryEvaluateValue(sheet, CellAddress.Parse("G6"))?.TextValue);
     }
 
     private static MemoryStream CreateSingleSheetWorkbook(string sheetDataRowsXml)
