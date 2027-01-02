@@ -170,6 +170,58 @@ public sealed class FormulaEvaluatorTests
         Assert.Contains("(TRUE)", rawPdf, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void FormulaFunctions_EvaluatesLogicAndTextFunctions()
+    {
+        string rowsXml = """
+            <row r="1">
+              <c r="A1"><v>10</v></c>
+              <c r="B1"><v>0</v></c>
+              <c r="C1" t="inlineStr"><is><t>  Sheet   Pdf  </t></is></c>
+              <c r="D1" t="inlineStr"><is><t>VN-2027-001</t></is></c>
+            </row>
+            <row r="2">
+              <c r="A2"><f>AND(A1&gt;0,B1=0)</f></c>
+              <c r="B2"><f>AND(A1:B1)</f></c>
+              <c r="C2"><f>OR(A1:B1)</f></c>
+              <c r="D2"><f>NOT(B1)</f></c>
+              <c r="E2"><f>IF(AND(A1&gt;5,NOT(B1)),"Ready","Hold")</f></c>
+            </row>
+            <row r="3">
+              <c r="A3"><f>LEN(D1)</f></c>
+              <c r="B3"><f>LEFT(D1,2)</f></c>
+              <c r="C3"><f>RIGHT(D1,3)</f></c>
+              <c r="D3"><f>MID(D1,4,4)</f></c>
+              <c r="E3"><f>TRIM(C1)</f></c>
+              <c r="F3"><f>UPPER(TRIM(C1))</f></c>
+              <c r="G3"><f>LOWER(D1)</f></c>
+              <c r="H3"><f>CONCAT(LEFT(D1,2),"-",RIGHT(D1,3))</f></c>
+              <c r="I3"><f>CONCATENATE(B3,C3)</f></c>
+            </row>
+            """;
+
+        using MemoryStream ms = CreateSingleSheetWorkbook(rowsXml);
+        WorkbookStructure wb = WorkbookStructure.Load(XlsxPackage.Load(ms));
+        WorksheetDescriptor sheet = wb.GetWorksheet("Sheet1");
+        ExcelFormulaEvaluator eval = new(wb);
+
+        Assert.True(eval.TryEvaluateValue(sheet, CellAddress.Parse("A2"))?.BoolValue);
+        Assert.False(eval.TryEvaluateValue(sheet, CellAddress.Parse("B2"))?.BoolValue);
+        Assert.True(eval.TryEvaluateValue(sheet, CellAddress.Parse("C2"))?.BoolValue);
+        Assert.True(eval.TryEvaluateValue(sheet, CellAddress.Parse("D2"))?.BoolValue);
+        Assert.Equal("Ready", eval.TryEvaluateValue(sheet, CellAddress.Parse("E2"))?.TextValue);
+
+        Assert.Equal(11.0, eval.TryEvaluateValue(sheet, CellAddress.Parse("A3"))?.NumberValue);
+        Assert.Equal("VN", eval.TryEvaluateValue(sheet, CellAddress.Parse("B3"))?.TextValue);
+        Assert.Equal("001", eval.TryEvaluateValue(sheet, CellAddress.Parse("C3"))?.TextValue);
+        Assert.Equal("2027", eval.TryEvaluateValue(sheet, CellAddress.Parse("D3"))?.TextValue);
+        Assert.Equal("Sheet Pdf", eval.TryEvaluateValue(sheet, CellAddress.Parse("E3"))?.TextValue);
+        Assert.Equal("SHEET PDF", eval.TryEvaluateValue(sheet, CellAddress.Parse("F3"))?.TextValue);
+        Assert.Equal("vn-2027-001", eval.TryEvaluateValue(sheet, CellAddress.Parse("G3"))?.TextValue);
+        Assert.Equal("VN-001", eval.TryEvaluateValue(sheet, CellAddress.Parse("H3"))?.TextValue);
+        Assert.Equal("VN001", eval.TryEvaluateValue(sheet, CellAddress.Parse("I3"))?.TextValue);
+    }
+
     private static MemoryStream CreateSingleSheetWorkbook(string sheetDataRowsXml)
     {
         MemoryStream ms = new();

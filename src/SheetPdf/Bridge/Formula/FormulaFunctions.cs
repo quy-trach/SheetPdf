@@ -1,36 +1,35 @@
+using System.Text;
 using SheetPdf.OpenXml;
 
 namespace SheetPdf.Bridge;
 
 internal sealed class FormulaFunctionArg
 {
-    private FormulaFunctionArg(bool isRange, string? sheetName, CellRange range, double? scalarValue, string? stringValue)
+    private FormulaFunctionArg(bool isRange, string? sheetName, CellRange range, FormulaValue? scalarValue)
     {
         IsRange = isRange;
         SheetName = sheetName;
         Range = range;
         ScalarValue = scalarValue;
-        StringValue = stringValue;
     }
 
     public bool IsRange { get; }
     public string? SheetName { get; }
     public CellRange Range { get; }
-    public double? ScalarValue { get; }
-    public string? StringValue { get; }
+    public FormulaValue? ScalarValue { get; }
 
     public static FormulaFunctionArg FromRange(string sheetName, CellRange range) =>
-        new(true, sheetName, range, null, null);
+        new(true, sheetName, range, null);
 
-    public static FormulaFunctionArg FromScalar(double value) =>
-        new(false, null, default, value, null);
-
-    public static FormulaFunctionArg FromString(string text) =>
-        new(false, null, default, null, text);
+    public static FormulaFunctionArg FromValue(FormulaValue value) =>
+        new(false, null, default, value);
 }
 
 /// <summary>
 /// Built-in eager Excel worksheet functions invoked by <see cref="FormulaParser"/>.
+/// Covers core aggregates, math/rounding, boolean logic (<c>AND</c>, <c>OR</c>, <c>NOT</c>),
+/// and everyday text helpers (<c>LEN</c>, <c>LEFT</c>, <c>RIGHT</c>, <c>MID</c>, <c>TRIM</c>,
+/// <c>UPPER</c>, <c>LOWER</c>, <c>CONCAT</c>/<c>CONCATENATE</c>).
 /// </summary>
 internal static class FormulaFunctions
 {
@@ -41,7 +40,7 @@ internal static class FormulaFunctions
         Down
     }
 
-    public static double? Evaluate(
+    public static FormulaValue? Evaluate(
         string normalizedName,
         List<FormulaFunctionArg> args,
         ExcelFormulaEvaluator evaluator,
@@ -49,23 +48,44 @@ internal static class FormulaFunctions
     {
         return normalizedName switch
         {
-            "SUM" => EvalSum(args, evaluator, depth),
-            "COUNT" => EvalCount(args, evaluator, depth),
-            "COUNTA" => EvalCountA(args, evaluator, depth),
-            "AVERAGE" => EvalAverage(args, evaluator, depth),
-            "MIN" => EvalMin(args, evaluator, depth),
-            "MAX" => EvalMax(args, evaluator, depth),
-            "PRODUCT" => EvalProduct(args, evaluator, depth),
-            "SUBTOTAL" => EvalSubtotal(args, evaluator, depth),
-            "ROUND" => EvalRound(args, RoundMode.Nearest, evaluator, depth),
-            "ROUNDUP" => EvalRound(args, RoundMode.Up, evaluator, depth),
-            "ROUNDDOWN" => EvalRound(args, RoundMode.Down, evaluator, depth),
-            "ABS" => args.Count == 1 && ResolveSingleNumericArg(args[0], evaluator, depth) is { } absVal ? Math.Abs(absVal) : null,
-            "INT" => args.Count == 1 && ResolveSingleNumericArg(args[0], evaluator, depth) is { } intVal ? Math.Floor(intVal) : null,
-            "MOD" => EvalMod(args, evaluator, depth),
+            "SUM" => ToNumberValue(EvalSum(args, evaluator, depth)),
+            "COUNT" => ToNumberValue(EvalCount(args, evaluator, depth)),
+            "COUNTA" => ToNumberValue(EvalCountA(args, evaluator, depth)),
+            "AVERAGE" => ToNumberValue(EvalAverage(args, evaluator, depth)),
+            "MIN" => ToNumberValue(EvalMin(args, evaluator, depth)),
+            "MAX" => ToNumberValue(EvalMax(args, evaluator, depth)),
+            "PRODUCT" => ToNumberValue(EvalProduct(args, evaluator, depth)),
+            "SUBTOTAL" => ToNumberValue(EvalSubtotal(args, evaluator, depth)),
+            "ROUND" => ToNumberValue(EvalRound(args, RoundMode.Nearest, evaluator, depth)),
+            "ROUNDUP" => ToNumberValue(EvalRound(args, RoundMode.Up, evaluator, depth)),
+            "ROUNDDOWN" => ToNumberValue(EvalRound(args, RoundMode.Down, evaluator, depth)),
+            "ABS" => args.Count == 1 && ResolveSingleNumericArg(args[0], evaluator, depth) is { } absVal
+                ? ToNumberValue(Math.Abs(absVal))
+                : null,
+            "INT" => args.Count == 1 && ResolveSingleNumericArg(args[0], evaluator, depth) is { } intVal
+                ? ToNumberValue(Math.Floor(intVal))
+                : null,
+            "MOD" => ToNumberValue(EvalMod(args, evaluator, depth)),
+            "AND" => EvalLogicalAggregate(args, requireAll: true, evaluator, depth),
+            "OR" => EvalLogicalAggregate(args, requireAll: false, evaluator, depth),
+            "NOT" => EvalNot(args, evaluator, depth),
+            "LEN" => EvalLen(args, evaluator, depth),
+            "LEFT" => EvalLeftOrRight(args, fromRight: false, evaluator, depth),
+            "RIGHT" => EvalLeftOrRight(args, fromRight: true, evaluator, depth),
+            "MID" => EvalMid(args, evaluator, depth),
+            "TRIM" => EvalTrim(args, evaluator, depth),
+            "UPPER" => EvalCaseTransform(args, upper: true, evaluator, depth),
+            "LOWER" => EvalCaseTransform(args, upper: false, evaluator, depth),
+            "CONCAT" => EvalConcat(args, allowMultiCellRange: true, evaluator, depth),
+            "CONCATENATE" => EvalConcat(args, allowMultiCellRange: false, evaluator, depth),
             _ => null
         };
     }
+
+    private static FormulaValue? ToNumberValue(double? number) =>
+        number.HasValue && double.IsFinite(number.Value)
+            ? FormulaValue.FromNumber(number.Value)
+            : null;
 
     private static double EvalSum(List<FormulaFunctionArg> args, ExcelFormulaEvaluator evaluator, int depth)
     {
@@ -126,7 +146,7 @@ internal static class FormulaFunctions
                     }
                 }
             }
-            else if (arg.ScalarValue.HasValue || arg.StringValue is not null)
+            else if (arg.ScalarValue is { Kind: not FormulaValueKind.Empty })
             {
                 count++;
             }
@@ -277,22 +297,356 @@ internal static class FormulaFunctions
         return num.Value - (div.Value * Math.Floor(num.Value / div.Value));
     }
 
+    private static FormulaValue? EvalLogicalAggregate(
+        List<FormulaFunctionArg> args,
+        bool requireAll,
+        ExcelFormulaEvaluator evaluator,
+        int depth)
+    {
+        if (args.Count == 0)
+        {
+            return null;
+        }
+
+        bool anyLogical = false;
+        bool result = requireAll;
+
+        foreach (FormulaFunctionArg arg in args)
+        {
+            if (arg.IsRange)
+            {
+                // In Excel, AND/OR over a range ignore empty and text cells, evaluating only numbers and booleans.
+                foreach (CellAddress addr in EnumeratePopulatedRangeCells(arg, evaluator, preserveRowMajorOrder: false))
+                {
+                    FormulaValue? cellVal = evaluator.GetCellValueForScalarRef(arg.SheetName!, addr, depth);
+                    if (!cellVal.HasValue)
+                    {
+                        return null;
+                    }
+
+                    if (cellVal.Value.Kind is FormulaValueKind.Empty or FormulaValueKind.Text)
+                    {
+                        continue;
+                    }
+
+                    if (!cellVal.Value.TryGetBool(out bool cellFlag))
+                    {
+                        return null;
+                    }
+
+                    anyLogical = true;
+                    result = requireAll ? (result && cellFlag) : (result || cellFlag);
+                }
+            }
+            else if (arg.ScalarValue is { } scalar)
+            {
+                if (!scalar.TryGetBool(out bool flag))
+                {
+                    return null;
+                }
+
+                anyLogical = true;
+                result = requireAll ? (result && flag) : (result || flag);
+            }
+            else
+            {
+                return null;
+            }
+        }
+
+        return anyLogical ? FormulaValue.FromBoolean(result) : null;
+    }
+
+    private static FormulaValue? EvalNot(List<FormulaFunctionArg> args, ExcelFormulaEvaluator evaluator, int depth)
+    {
+        if (args.Count != 1)
+        {
+            return null;
+        }
+
+        FormulaValue? value = ResolveSingleValue(args[0], evaluator, depth);
+        return value is { } v && v.TryGetBool(out bool flag)
+            ? FormulaValue.FromBoolean(!flag)
+            : null;
+    }
+
+    private static FormulaValue? EvalLen(List<FormulaFunctionArg> args, ExcelFormulaEvaluator evaluator, int depth)
+    {
+        if (args.Count != 1)
+        {
+            return null;
+        }
+
+        FormulaValue? value = ResolveSingleValue(args[0], evaluator, depth);
+        return value.HasValue
+            ? FormulaValue.FromNumber(value.Value.AsText().Length)
+            : null;
+    }
+
+    private static FormulaValue? EvalLeftOrRight(
+        List<FormulaFunctionArg> args,
+        bool fromRight,
+        ExcelFormulaEvaluator evaluator,
+        int depth)
+    {
+        if (args.Count is < 1 or > 2)
+        {
+            return null;
+        }
+
+        FormulaValue? textVal = ResolveSingleValue(args[0], evaluator, depth);
+        if (!textVal.HasValue)
+        {
+            return null;
+        }
+
+        int count = 1;
+        if (args.Count == 2)
+        {
+            double? countNum = ResolveSingleNumericArg(args[1], evaluator, depth);
+            if (!countNum.HasValue)
+            {
+                return null;
+            }
+
+            count = (int)Math.Truncate(countNum.Value);
+            if (count < 0)
+            {
+                return null;
+            }
+        }
+
+        string text = textVal.Value.AsText();
+        if (count == 0)
+        {
+            return FormulaValue.FromText(string.Empty);
+        }
+
+        if (count >= text.Length)
+        {
+            return FormulaValue.FromText(text);
+        }
+
+        string sliced = fromRight ? text[^count..] : text[..count];
+        return FormulaValue.FromText(sliced);
+    }
+
+    private static FormulaValue? EvalMid(List<FormulaFunctionArg> args, ExcelFormulaEvaluator evaluator, int depth)
+    {
+        if (args.Count != 3)
+        {
+            return null;
+        }
+
+        FormulaValue? textVal = ResolveSingleValue(args[0], evaluator, depth);
+        double? startNum = ResolveSingleNumericArg(args[1], evaluator, depth);
+        double? countNum = ResolveSingleNumericArg(args[2], evaluator, depth);
+        if (!textVal.HasValue || !startNum.HasValue || !countNum.HasValue)
+        {
+            return null;
+        }
+
+        // Excel MID uses 1-based start_num; start_num < 1 or num_chars < 0 produces #VALUE!.
+        int startOneBased = (int)Math.Truncate(startNum.Value);
+        int count = (int)Math.Truncate(countNum.Value);
+        if (startOneBased < 1 || count < 0)
+        {
+            return null;
+        }
+
+        string text = textVal.Value.AsText();
+        int startIndex = startOneBased - 1;
+        if (startIndex >= text.Length || count == 0)
+        {
+            return FormulaValue.FromText(string.Empty);
+        }
+
+        int length = Math.Min(count, text.Length - startIndex);
+        return FormulaValue.FromText(text.Substring(startIndex, length));
+    }
+
+    private static FormulaValue? EvalTrim(List<FormulaFunctionArg> args, ExcelFormulaEvaluator evaluator, int depth)
+    {
+        if (args.Count != 1)
+        {
+            return null;
+        }
+
+        FormulaValue? value = ResolveSingleValue(args[0], evaluator, depth);
+        if (!value.HasValue)
+        {
+            return null;
+        }
+
+        // Excel TRIM removes leading/trailing ASCII spaces (0x20) AND collapses internal runs to one space.
+        string input = value.Value.AsText();
+        StringBuilder sb = new(input.Length);
+        bool pendingSpace = false;
+
+        foreach (char ch in input)
+        {
+            if (ch == ' ')
+            {
+                if (sb.Length > 0)
+                {
+                    pendingSpace = true;
+                }
+            }
+            else
+            {
+                if (pendingSpace)
+                {
+                    sb.Append(' ');
+                    pendingSpace = false;
+                }
+
+                sb.Append(ch);
+            }
+        }
+
+        return FormulaValue.FromText(sb.ToString());
+    }
+
+    private static FormulaValue? EvalCaseTransform(
+        List<FormulaFunctionArg> args,
+        bool upper,
+        ExcelFormulaEvaluator evaluator,
+        int depth)
+    {
+        if (args.Count != 1)
+        {
+            return null;
+        }
+
+        FormulaValue? value = ResolveSingleValue(args[0], evaluator, depth);
+        if (!value.HasValue)
+        {
+            return null;
+        }
+
+        string text = value.Value.AsText();
+        return FormulaValue.FromText(upper ? text.ToUpperInvariant() : text.ToLowerInvariant());
+    }
+
+    private static FormulaValue? EvalConcat(
+        List<FormulaFunctionArg> args,
+        bool allowMultiCellRange,
+        ExcelFormulaEvaluator evaluator,
+        int depth)
+    {
+        if (args.Count == 0)
+        {
+            return null;
+        }
+
+        StringBuilder sb = new();
+        foreach (FormulaFunctionArg arg in args)
+        {
+            if (arg.IsRange)
+            {
+                if (!allowMultiCellRange && arg.Range.Start != arg.Range.End)
+                {
+                    return null;
+                }
+
+                foreach (CellAddress addr in EnumeratePopulatedRangeCells(arg, evaluator, preserveRowMajorOrder: true))
+                {
+                    FormulaValue? cellVal = evaluator.GetCellValueForScalarRef(arg.SheetName!, addr, depth);
+                    if (!cellVal.HasValue)
+                    {
+                        return null;
+                    }
+
+                    sb.Append(cellVal.Value.AsText());
+                }
+            }
+            else if (arg.ScalarValue is { } scalar)
+            {
+                sb.Append(scalar.AsText());
+            }
+            else
+            {
+                return null;
+            }
+        }
+
+        return FormulaValue.FromText(sb.ToString());
+    }
+
+    private static FormulaValue? ResolveSingleValue(
+        FormulaFunctionArg arg,
+        ExcelFormulaEvaluator evaluator,
+        int depth)
+    {
+        if (arg.ScalarValue is { } scalar)
+        {
+            return scalar;
+        }
+
+        if (arg.IsRange && arg.Range.Start == arg.Range.End)
+        {
+            return evaluator.GetCellValueForScalarRef(arg.SheetName!, arg.Range.Start, depth);
+        }
+
+        return null;
+    }
+
     private static double? ResolveSingleNumericArg(
         FormulaFunctionArg arg,
         ExcelFormulaEvaluator evaluator,
         int depth)
     {
-        if (arg.ScalarValue.HasValue)
+        FormulaValue? value = ResolveSingleValue(arg, evaluator, depth);
+        return value is { } evaluated && evaluated.TryGetNumber(out double number)
+            ? number
+            : null;
+    }
+
+    private static IEnumerable<CellAddress> EnumeratePopulatedRangeCells(
+        FormulaFunctionArg arg,
+        ExcelFormulaEvaluator evaluator,
+        bool preserveRowMajorOrder)
+    {
+        long cellSpan = (long)arg.Range.RowCount * arg.Range.ColumnCount;
+        Dictionary<CellAddress, ParsedCell> sheetCells = evaluator.GetSheetCells(arg.SheetName!);
+
+        if (cellSpan > sheetCells.Count)
         {
-            return arg.ScalarValue.Value;
+            // Avoid million-cell loops on whole-column ranges such as AND(A1:A1048576) or CONCAT(A1:A1048576).
+            List<CellAddress> populated = [];
+            foreach (CellAddress addr in sheetCells.Keys)
+            {
+                if (addr.Row >= arg.Range.Start.Row && addr.Row <= arg.Range.End.Row &&
+                    addr.Column >= arg.Range.Start.Column && addr.Column <= arg.Range.End.Column)
+                {
+                    populated.Add(addr);
+                }
+            }
+
+            if (preserveRowMajorOrder)
+            {
+                populated.Sort(static (a, b) =>
+                {
+                    int rowCmp = a.Row.CompareTo(b.Row);
+                    return rowCmp != 0 ? rowCmp : a.Column.CompareTo(b.Column);
+                });
+            }
+
+            foreach (CellAddress addr in populated)
+            {
+                yield return addr;
+            }
+
+            yield break;
         }
 
-        if (arg.IsRange && arg.Range.Start == arg.Range.End)
+        for (int r = arg.Range.Start.Row; r <= arg.Range.End.Row; r++)
         {
-            return evaluator.GetCellNumericForScalarRef(arg.SheetName!, arg.Range.Start, depth);
+            for (int c = arg.Range.Start.Column; c <= arg.Range.End.Column; c++)
+            {
+                yield return new CellAddress(r, c);
+            }
         }
-
-        return null;
     }
 
     private static IEnumerable<double> EnumerateNumericValues(
@@ -338,9 +692,10 @@ internal static class FormulaFunctions
                     }
                 }
             }
-            else if (arg.ScalarValue.HasValue)
+            else if (arg.ScalarValue is { Kind: FormulaValueKind.Number or FormulaValueKind.Boolean } scalar &&
+                scalar.TryGetNumber(out double num))
             {
-                yield return arg.ScalarValue.Value;
+                yield return num;
             }
         }
     }
