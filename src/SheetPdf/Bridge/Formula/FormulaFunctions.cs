@@ -78,6 +78,10 @@ internal static class FormulaFunctions
             "LOWER" => EvalCaseTransform(args, upper: false, evaluator, depth),
             "CONCAT" => EvalConcat(args, allowMultiCellRange: true, evaluator, depth),
             "CONCATENATE" => EvalConcat(args, allowMultiCellRange: false, evaluator, depth),
+            "COUNTIF" => FormulaConditionalFunctions.EvalCountIf(args, evaluator, depth),
+            "SUMIF" => FormulaConditionalFunctions.EvalSumIf(args, evaluator, depth),
+            "COUNTIFS" => FormulaConditionalFunctions.EvalCountIfs(args, evaluator, depth),
+            "SUMIFS" => FormulaConditionalFunctions.EvalSumIfs(args, evaluator, depth),
             _ => null
         };
     }
@@ -573,7 +577,7 @@ internal static class FormulaFunctions
         return FormulaValue.FromText(sb.ToString());
     }
 
-    private static FormulaValue? ResolveSingleValue(
+    internal static FormulaValue? ResolveSingleValue(
         FormulaFunctionArg arg,
         ExcelFormulaEvaluator evaluator,
         int depth)
