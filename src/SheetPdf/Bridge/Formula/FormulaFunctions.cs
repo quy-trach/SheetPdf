@@ -82,6 +82,9 @@ internal static class FormulaFunctions
             "SUMIF" => FormulaConditionalFunctions.EvalSumIf(args, evaluator, depth),
             "COUNTIFS" => FormulaConditionalFunctions.EvalCountIfs(args, evaluator, depth),
             "SUMIFS" => FormulaConditionalFunctions.EvalSumIfs(args, evaluator, depth),
+            "INDEX" => FormulaLookupFunctions.EvalIndex(args, evaluator, depth),
+            "MATCH" => FormulaLookupFunctions.EvalMatch(args, evaluator, depth),
+            "VLOOKUP" => FormulaLookupFunctions.EvalVLookup(args, evaluator, depth),
             _ => null
         };
     }

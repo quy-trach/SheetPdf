@@ -168,7 +168,7 @@ internal readonly struct FormulaCriteria
     }
 
     // Iterative Excel wildcard matcher (* = any chars, ? = 1 char, ~ escapes *, ?, ~).
-    private static bool MatchesWildcard(ReadOnlySpan<char> text, ReadOnlySpan<char> pattern)
+    internal static bool MatchesWildcard(ReadOnlySpan<char> text, ReadOnlySpan<char> pattern)
     {
         int ti = 0;
         int pi = 0;
