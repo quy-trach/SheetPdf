@@ -6,7 +6,7 @@ This document explains how SheetPdf's four zero-dependency subsystems fit togeth
 
 ## 1. High-Level System Overview
 
-SheetPdf compiles into a single `.NET 10` assembly (`SheetPdf.dll`) with zero external NuGet or native binary dependencies. Every file format—ZIP/OpenXML, Big-Endian TrueType binary tables, PNG/JPEG image streams, and ISO 32000 PDF objects—is implemented directly on the .NET Base Class Library.
+SheetPdf multi-targets `.NET 8 LTS` and `.NET 10` (`SheetPdf.dll`) with zero external NuGet or native binary dependencies. Every file format—ZIP/OpenXML, Big-Endian TrueType binary tables, PNG/JPEG image streams, and ISO 32000 PDF objects—is implemented directly on the .NET Base Class Library.
 
 ```mermaid
 flowchart TB
@@ -86,7 +86,7 @@ flowchart LR
 3. **Security Hardening (`XlsxPackage`):**
    - **Zip-Bomb protection:** Tracks cumulative decompressed bytes during ZIP extraction (default 128 MB limit) and aborts immediately if exceeded.
    - **XXE protection:** Every `XmlReader` uses `DtdProcessing.Prohibit` and `XmlResolver = null`.
-4. **Enterprise Import & Code-First Export:**
+4. **Structured Import & Code-First Export:**
    - `ExcelImporter` supports arbitrary `HeaderRow` / `DataStartRow` offsets, header signature verification against a reference template, leading-zero string preservation, and non-throwing cell-level error collection (`ImportResult<T>.Errors`).
    - `ExcelExporter` builds clean OpenXML workbooks directly from POCOs, records, or dictionaries using cached reflection metadata, East Asian/Vietnamese display-width auto-fit, freeze panes, and AutoFilters.
 

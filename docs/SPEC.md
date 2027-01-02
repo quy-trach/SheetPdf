@@ -1,7 +1,7 @@
 # SheetPdf Technical Specification (`SPEC.md`)
 
 **Status:** Draft v0.1 (Phase 0 Locked)  
-**Target Framework:** `.NET 10` (`net10.0`)  
+**Target Frameworks:** `.NET 8 LTS` & `.NET 10` (`net8.0;net10.0`)  
 **External Dependencies:** `0` (100% Pure C# BCL only)  
 **License:** MPL-2.0 (starting `v1.1.0`; `v1.0.0` was MIT)
 
@@ -13,7 +13,7 @@
 2. **One Template, Two Outputs:** Render a single `.xlsx` business template into `.xlsx` and/or `.pdf` from the same data model.
 3. **Production-First Fidelity:** Generated `.xlsx` files must open in Microsoft Excel with **zero repair warnings**. Generated `.pdf` files must render crisply and support accurate Unicode text copy/search in Chrome, Adobe Acrobat, and Foxit.
 4. **High-Concurrency Ready:** Compiled templates (`CompiledSheetTemplate`) are immutable and thread-safe, eliminating cold-start warmup lag and reducing memory allocation under concurrent web API load.
-5. **Scope Firewall:** Focus on the core 80% of enterprise documents (invoices, statements, bilingual finance/operations reports, structured Excel imports). Non-goals are tracked in [`ROADMAP.md`](./ROADMAP.md).
+5. **Scope Firewall:** Focus on the core 80% of business documents (invoices, statements, bilingual finance/operations reports, structured Excel imports). Non-goals are tracked in [`ROADMAP.md`](./ROADMAP.md).
 6. **Culture-Invariant & Secure by Default:**
    - All internal OpenXML and PDF numeric/coordinate formatting and parsing must explicitly use `CultureInfo.InvariantCulture` (enforced at compile time via Roslyn `CA1304`/`CA1305` as errors) so servers running comma-decimal locales (`vi-VN`, `de-DE`, `fr-FR`) never emit corrupted XML or PDF streams.
    - All XML parsing must prohibit DTD/XXE (`DtdProcessing.Prohibit`, `XmlResolver = null`), and `.xlsx` archive extraction must enforce a configurable `MaxDecompressedBytes` cap (default `128 MB`) and `MaxRows` limit to prevent Zip-Bomb denial-of-service on web uploads.
@@ -108,7 +108,7 @@ When a template row expands from `1` row to `N` rows (`delta = N - 1`):
 - Custom extensibility via `ITemplateFormatter` registered in `TemplateOptions`.
 
 ### 3.7 Hybrid Overrides & Multi-Sheet Behavior
-To support legacy enterprise forms where fixed header cells hold static placeholders (e.g., `XXX`, `YYYY/MM`):
+To support legacy report forms where fixed header cells hold static placeholders (e.g., `XXX`, `YYYY/MM`):
 - `Render(...)` processes **all worksheets** in the workbook by default (or specific sheets via `TemplateOptions.SheetNames`).
 - `.SetCell("B2", value)` / `.SetCell(row, col, value)` targets the **first worksheet** by default.
 - `.SetCell(sheetName, "B2", value)` / `.SetCell(sheetName, row, col, value)` targets a specific named worksheet.
@@ -116,9 +116,9 @@ To support legacy enterprise forms where fixed header cells hold static placehol
 
 ---
 
-## 4. Enterprise Excel Import Specification (`v0.1.0`)
+## 4. Structured Excel Import Specification (`v0.1.0`)
 
-Designed for real multi-row enterprise upload templates (bilingual headers + sample hint rows + leading-zero codes):
+Designed for real multi-row upload templates (bilingual headers + sample hint rows + leading-zero codes):
 
 - `HeaderRow` (1-based, default `1`): row containing column names matched against POCO properties or `[ExcelColumn("...")]` attributes.
 - `DataStartRow` (1-based, default `HeaderRow + 1`): skips sample/instruction rows (e.g., a row 3 example/instruction line).
@@ -130,7 +130,7 @@ Designed for real multi-row enterprise upload templates (bilingual headers + sam
 
 ### 4.1 Template-Free Code-First Excel Export (`v0.1.0`)
 - `ExcelExporter.Write<T>(rows, filePath/stream)` & `WriteToBytes<T>(rows)` plus multi-sheet `ExcelExporter.WriteSheets(...)` generate valid `.xlsx` workbooks directly from POCOs, records, anonymous objects, or dictionaries with zero template file required.
-- Reuses `[ExcelColumn]` metadata (`Name`, `ColumnIndex`, `DateFormat`, `Ignore`), auto-fits columns (accounting for wide CJK glyphs), preserves leading-zero strings via `@` text format (`numFmtId="49"`), applies clean enterprise header/border styling, freezes Row 1, and enables AutoFilter.
+- Reuses `[ExcelColumn]` metadata (`Name`, `ColumnIndex`, `DateFormat`, `Ignore`), auto-fits columns (accounting for wide CJK glyphs), preserves leading-zero strings via `@` text format (`numFmtId="49"`), applies clean header/border styling, freezes Row 1, and enables AutoFilter.
 
 ---
 
@@ -208,7 +208,7 @@ doc.ToPdf("output.pdf", new PdfExportOptions
 });
 byte[] pdfBytes = doc.ToPdfBytes();
 
-// 2. Enterprise Excel Import (filePath, Stream, or byte[])
+// 2. Structured Excel Import (filePath, Stream, or byte[])
 ImportResult<LeaveRow> imported = ExcelImporter.Read<LeaveRow>(uploadStream, new ExcelImportOptions
 {
     SheetName = "Data",
