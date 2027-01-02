@@ -352,10 +352,7 @@ internal sealed class FormulaParser
         }
 
         Consume(); // ')'
-        double? numeric = FormulaFunctions.Evaluate(name, args, _evaluator, _depth);
-        return numeric.HasValue && double.IsFinite(numeric.Value)
-            ? FormulaValue.FromNumber(numeric.Value)
-            : null;
+        return FormulaFunctions.Evaluate(name, args, _evaluator, _depth);
     }
 
     private FormulaValue? EvaluateIf()
@@ -554,19 +551,7 @@ internal sealed class FormulaParser
         _pos = saved;
 
         FormulaValue? value = ParseExpression();
-        if (!value.HasValue)
-        {
-            return null;
-        }
-
-        if (value.Value.Kind == FormulaValueKind.Text)
-        {
-            return FormulaFunctionArg.FromString(value.Value.TextValue);
-        }
-
-        return value.Value.TryGetNumber(out double scalar)
-            ? FormulaFunctionArg.FromScalar(scalar)
-            : null;
+        return value.HasValue ? FormulaFunctionArg.FromValue(value.Value) : null;
     }
 
     private bool TryParseRangeReference(out string sheetName, out CellRange range)
