@@ -4,7 +4,8 @@ namespace SheetPdf.Bridge;
 
 /// <summary>
 /// Recursive-descent parser for Excel formula token streams.
-/// Handles operator precedence, cell/range references, lazy short-circuiting for <c>IF</c>/<c>IFERROR</c>,
+/// Handles Excel operator precedence (comparison, <c>&amp;</c> concatenation, arithmetic, power, unary),
+/// typed cell/range references, lazy short-circuiting for <c>IF</c>/<c>IFERROR</c>,
 /// and delegates standard worksheet function calls to <see cref="FormulaFunctions"/>.
 /// </summary>
 internal sealed class FormulaParser
@@ -25,16 +26,16 @@ internal sealed class FormulaParser
 
     public bool IsAtEnd => _pos >= _tokens.Count;
 
-    public double? ParseExpression() => ParseComparison();
+    public FormulaValue? ParseExpression() => ParseComparison();
 
     private FormulaToken? Peek(int offset = 0) =>
         _pos + offset < _tokens.Count ? _tokens[_pos + offset] : null;
 
     private FormulaToken Consume() => _tokens[_pos++];
 
-    private double? ParseComparison()
+    private FormulaValue? ParseComparison()
     {
-        double? left = ParseAdditive();
+        FormulaValue? left = ParseConcatenation();
         if (!left.HasValue)
         {
             return null;
@@ -43,34 +44,57 @@ internal sealed class FormulaParser
         while (Peek() is { } tok && tok.Kind is FormulaTokenKind.Equal or FormulaTokenKind.NotEqual or FormulaTokenKind.Less or FormulaTokenKind.LessOrEqual or FormulaTokenKind.Greater or FormulaTokenKind.GreaterOrEqual)
         {
             Consume();
-            double? right = ParseAdditive();
+            FormulaValue? right = ParseConcatenation();
             if (!right.HasValue)
             {
                 return null;
             }
 
-            // Small tolerance avoids floating-point representation drift (e.g., 0.1 + 0.2 = 0.3).
-            const double eps = 1e-12;
+            int cmp = CompareValues(left.Value, right.Value);
             bool matched = tok.Kind switch
             {
-                FormulaTokenKind.Equal => Math.Abs(left.Value - right.Value) <= eps,
-                FormulaTokenKind.NotEqual => Math.Abs(left.Value - right.Value) > eps,
-                FormulaTokenKind.Less => left.Value < right.Value - eps,
-                FormulaTokenKind.LessOrEqual => left.Value <= right.Value + eps,
-                FormulaTokenKind.Greater => left.Value > right.Value + eps,
-                FormulaTokenKind.GreaterOrEqual => left.Value >= right.Value - eps,
+                FormulaTokenKind.Equal => cmp == 0,
+                FormulaTokenKind.NotEqual => cmp != 0,
+                FormulaTokenKind.Less => cmp < 0,
+                FormulaTokenKind.LessOrEqual => cmp <= 0,
+                FormulaTokenKind.Greater => cmp > 0,
+                FormulaTokenKind.GreaterOrEqual => cmp >= 0,
                 _ => false
             };
 
-            left = matched ? 1.0 : 0.0;
+            left = FormulaValue.FromBoolean(matched);
         }
 
         return left;
     }
 
-    private double? ParseAdditive()
+    private FormulaValue? ParseConcatenation()
     {
-        double? left = ParseMultiplicative();
+        // In Excel precedence, '&' binds tighter than comparisons (=, <>) and looser than + / -.
+        FormulaValue? left = ParseAdditive();
+        if (!left.HasValue)
+        {
+            return null;
+        }
+
+        while (Peek()?.Kind == FormulaTokenKind.Ampersand)
+        {
+            Consume();
+            FormulaValue? right = ParseAdditive();
+            if (!right.HasValue)
+            {
+                return null;
+            }
+
+            left = FormulaValue.FromText(left.Value.AsText() + right.Value.AsText());
+        }
+
+        return left;
+    }
+
+    private FormulaValue? ParseAdditive()
+    {
+        FormulaValue? left = ParseMultiplicative();
         if (!left.HasValue)
         {
             return null;
@@ -79,21 +103,24 @@ internal sealed class FormulaParser
         while (Peek() is { } tok && tok.Kind is FormulaTokenKind.Plus or FormulaTokenKind.Minus)
         {
             Consume();
-            double? right = ParseMultiplicative();
-            if (!right.HasValue)
+            FormulaValue? right = ParseMultiplicative();
+            if (!right.HasValue ||
+                !left.Value.TryGetNumber(out double leftNum) ||
+                !right.Value.TryGetNumber(out double rightNum))
             {
                 return null;
             }
 
-            left = tok.Kind == FormulaTokenKind.Plus ? left.Value + right.Value : left.Value - right.Value;
+            double result = tok.Kind == FormulaTokenKind.Plus ? leftNum + rightNum : leftNum - rightNum;
+            left = FormulaValue.FromNumber(result);
         }
 
         return left;
     }
 
-    private double? ParseMultiplicative()
+    private FormulaValue? ParseMultiplicative()
     {
-        double? left = ParsePower();
+        FormulaValue? left = ParsePower();
         if (!left.HasValue)
         {
             return null;
@@ -102,33 +129,35 @@ internal sealed class FormulaParser
         while (Peek() is { } tok && tok.Kind is FormulaTokenKind.Multiply or FormulaTokenKind.Divide)
         {
             Consume();
-            double? right = ParsePower();
-            if (!right.HasValue)
+            FormulaValue? right = ParsePower();
+            if (!right.HasValue ||
+                !left.Value.TryGetNumber(out double leftNum) ||
+                !right.Value.TryGetNumber(out double rightNum))
             {
                 return null;
             }
 
             if (tok.Kind == FormulaTokenKind.Divide)
             {
-                if (Math.Abs(right.Value) < 1e-15)
+                if (Math.Abs(rightNum) < 1e-15)
                 {
                     return null;
                 }
 
-                left = left.Value / right.Value;
+                left = FormulaValue.FromNumber(leftNum / rightNum);
             }
             else
             {
-                left = left.Value * right.Value;
+                left = FormulaValue.FromNumber(leftNum * rightNum);
             }
         }
 
         return left;
     }
 
-    private double? ParsePower()
+    private FormulaValue? ParsePower()
     {
-        double? left = ParseUnary();
+        FormulaValue? left = ParseUnary();
         if (!left.HasValue)
         {
             return null;
@@ -137,35 +166,42 @@ internal sealed class FormulaParser
         if (Peek()?.Kind == FormulaTokenKind.Power)
         {
             Consume();
-            double? right = ParsePower();
-            if (!right.HasValue)
+            FormulaValue? right = ParsePower();
+            if (!right.HasValue ||
+                !left.Value.TryGetNumber(out double leftNum) ||
+                !right.Value.TryGetNumber(out double rightNum))
             {
                 return null;
             }
 
-            double powered = Math.Pow(left.Value, right.Value);
-            return double.IsFinite(powered) ? powered : null;
+            double powered = Math.Pow(leftNum, rightNum);
+            return double.IsFinite(powered) ? FormulaValue.FromNumber(powered) : null;
         }
 
         return left;
     }
 
-    private double? ParseUnary()
+    private FormulaValue? ParseUnary()
     {
         if (Peek()?.Kind == FormulaTokenKind.Plus)
         {
             Consume();
-            return ParseUnary();
+            FormulaValue? operand = ParseUnary();
+            return operand is { } v && v.TryGetNumber(out double num)
+                ? FormulaValue.FromNumber(num)
+                : null;
         }
 
         if (Peek()?.Kind == FormulaTokenKind.Minus)
         {
             Consume();
-            double? operand = ParseUnary();
-            return operand.HasValue ? -operand.Value : null;
+            FormulaValue? operand = ParseUnary();
+            return operand is { } v && v.TryGetNumber(out double num)
+                ? FormulaValue.FromNumber(-num)
+                : null;
         }
 
-        double? primary = ParsePrimary();
+        FormulaValue? primary = ParsePrimary();
         if (!primary.HasValue)
         {
             return null;
@@ -174,13 +210,18 @@ internal sealed class FormulaParser
         while (Peek()?.Kind == FormulaTokenKind.Percent)
         {
             Consume();
-            primary = primary.Value / 100.0;
+            if (!primary.Value.TryGetNumber(out double num))
+            {
+                return null;
+            }
+
+            primary = FormulaValue.FromNumber(num / 100.0);
         }
 
         return primary;
     }
 
-    private double? ParsePrimary()
+    private FormulaValue? ParsePrimary()
     {
         FormulaToken? tok = Peek();
         if (tok is null)
@@ -192,14 +233,20 @@ internal sealed class FormulaParser
         {
             Consume();
             return double.TryParse(tok.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double num)
-                ? num
+                ? FormulaValue.FromNumber(num)
                 : null;
+        }
+
+        if (tok.Kind == FormulaTokenKind.StringLiteral)
+        {
+            Consume();
+            return FormulaValue.FromText(tok.Text);
         }
 
         if (tok.Kind == FormulaTokenKind.LParen)
         {
             Consume();
-            double? inner = ParseExpression();
+            FormulaValue? inner = ParseExpression();
             if (Peek()?.Kind != FormulaTokenKind.RParen)
             {
                 return null;
@@ -219,7 +266,7 @@ internal sealed class FormulaParser
                 CellAddress.TryParse(Peek()!.Text, out CellAddress crossAddr))
             {
                 Consume();
-                return _evaluator.GetCellNumericForScalarRef(targetSheet, new CellAddress(crossAddr.Row, crossAddr.Column), _depth);
+                return _evaluator.GetCellValueForScalarRef(targetSheet, new CellAddress(crossAddr.Row, crossAddr.Column), _depth);
             }
 
             return null;
@@ -238,26 +285,26 @@ internal sealed class FormulaParser
             if (string.Equals(tok.Text, "TRUE", StringComparison.OrdinalIgnoreCase))
             {
                 Consume();
-                return 1.0;
+                return FormulaValue.FromBoolean(true);
             }
 
             if (string.Equals(tok.Text, "FALSE", StringComparison.OrdinalIgnoreCase))
             {
                 Consume();
-                return 0.0;
+                return FormulaValue.FromBoolean(false);
             }
 
             if (CellAddress.TryParse(tok.Text, out CellAddress addr))
             {
                 Consume();
-                return _evaluator.GetCellNumericForScalarRef(_currentSheet, new CellAddress(addr.Row, addr.Column), _depth);
+                return _evaluator.GetCellValueForScalarRef(_currentSheet, new CellAddress(addr.Row, addr.Column), _depth);
             }
         }
 
         return null;
     }
 
-    private double? EvaluateFunctionCall(string rawName)
+    private FormulaValue? EvaluateFunctionCall(string rawName)
     {
         // Newer Excel functions saved in OOXML may carry an "_xlfn." prefix.
         string name = rawName.StartsWith("_xlfn.", StringComparison.OrdinalIgnoreCase)
@@ -305,23 +352,25 @@ internal sealed class FormulaParser
         }
 
         Consume(); // ')'
-        return FormulaFunctions.Evaluate(name, args, _evaluator, _depth);
+        double? numeric = FormulaFunctions.Evaluate(name, args, _evaluator, _depth);
+        return numeric.HasValue && double.IsFinite(numeric.Value)
+            ? FormulaValue.FromNumber(numeric.Value)
+            : null;
     }
 
-    private double? EvaluateIf()
+    private FormulaValue? EvaluateIf()
     {
-        double? condition = ParseExpression();
-        if (!condition.HasValue || Peek()?.Kind != FormulaTokenKind.Comma)
+        FormulaValue? condition = ParseExpression();
+        if (!condition.HasValue || !condition.Value.TryGetBool(out bool isTrue) || Peek()?.Kind != FormulaTokenKind.Comma)
         {
             return null;
         }
 
         Consume(); // ','
-        bool isTrue = Math.Abs(condition.Value) > 1e-15;
 
         if (isTrue)
         {
-            double? trueVal = ParseExpression();
+            FormulaValue? trueVal = ParseExpression();
             if (Peek()?.Kind == FormulaTokenKind.Comma)
             {
                 Consume();
@@ -338,7 +387,8 @@ internal sealed class FormulaParser
         }
 
         SkipBalancedArgument();
-        double? falseVal = 0.0;
+        // Excel's 2-argument IF(cond, val_if_true) evaluates to FALSE when cond is false.
+        FormulaValue? falseVal = FormulaValue.FromBoolean(false);
         if (Peek()?.Kind == FormulaTokenKind.Comma)
         {
             Consume();
@@ -354,10 +404,10 @@ internal sealed class FormulaParser
         return falseVal;
     }
 
-    private double? EvaluateIfError()
+    private FormulaValue? EvaluateIfError()
     {
         int startPos = _pos;
-        double? primary = ParseExpression();
+        FormulaValue? primary = ParseExpression();
         if (primary.HasValue && Peek()?.Kind == FormulaTokenKind.Comma)
         {
             Consume();
@@ -380,7 +430,7 @@ internal sealed class FormulaParser
         }
 
         Consume();
-        double? fallback = ParseExpression();
+        FormulaValue? fallback = ParseExpression();
         if (Peek()?.Kind != FormulaTokenKind.RParen)
         {
             return null;
@@ -389,6 +439,62 @@ internal sealed class FormulaParser
         Consume();
         return fallback;
     }
+
+    private static int CompareValues(FormulaValue left, FormulaValue right)
+    {
+        if (left.Kind == FormulaValueKind.Empty && right.Kind == FormulaValueKind.Empty)
+        {
+            return 0;
+        }
+
+        // In Excel, a blank cell coerces to match the other operand's type (0, "", or FALSE).
+        if (left.Kind == FormulaValueKind.Empty)
+        {
+            left = right.Kind switch
+            {
+                FormulaValueKind.Number => FormulaValue.FromNumber(0.0),
+                FormulaValueKind.Text => FormulaValue.FromText(string.Empty),
+                FormulaValueKind.Boolean => FormulaValue.FromBoolean(false),
+                _ => left
+            };
+        }
+        else if (right.Kind == FormulaValueKind.Empty)
+        {
+            right = left.Kind switch
+            {
+                FormulaValueKind.Number => FormulaValue.FromNumber(0.0),
+                FormulaValueKind.Text => FormulaValue.FromText(string.Empty),
+                FormulaValueKind.Boolean => FormulaValue.FromBoolean(false),
+                _ => right
+            };
+        }
+
+        if (left.Kind == right.Kind)
+        {
+            const double eps = 1e-12;
+            return left.Kind switch
+            {
+                FormulaValueKind.Number => Math.Abs(left.NumberValue - right.NumberValue) <= eps
+                    ? 0
+                    : (left.NumberValue < right.NumberValue ? -1 : 1),
+                // Excel text comparisons are case-insensitive.
+                FormulaValueKind.Text => string.Compare(left.TextValue, right.TextValue, StringComparison.OrdinalIgnoreCase),
+                FormulaValueKind.Boolean => left.BoolValue.CompareTo(right.BoolValue),
+                _ => 0
+            };
+        }
+
+        // Excel cross-type ordering: Number < Text < Boolean.
+        return GetTypeOrderRank(left.Kind).CompareTo(GetTypeOrderRank(right.Kind));
+    }
+
+    private static int GetTypeOrderRank(FormulaValueKind kind) => kind switch
+    {
+        FormulaValueKind.Number => 1,
+        FormulaValueKind.Text => 2,
+        FormulaValueKind.Boolean => 3,
+        _ => 0
+    };
 
     private void SkipBalancedArgument()
     {
@@ -447,15 +553,20 @@ internal sealed class FormulaParser
 
         _pos = saved;
 
-        if (Peek()?.Kind == FormulaTokenKind.StringLiteral &&
-            Peek(1)?.Kind is FormulaTokenKind.Comma or FormulaTokenKind.RParen)
+        FormulaValue? value = ParseExpression();
+        if (!value.HasValue)
         {
-            string text = Consume().Text;
-            return FormulaFunctionArg.FromString(text);
+            return null;
         }
 
-        double? scalar = ParseExpression();
-        return scalar.HasValue ? FormulaFunctionArg.FromScalar(scalar.Value) : null;
+        if (value.Value.Kind == FormulaValueKind.Text)
+        {
+            return FormulaFunctionArg.FromString(value.Value.TextValue);
+        }
+
+        return value.Value.TryGetNumber(out double scalar)
+            ? FormulaFunctionArg.FromScalar(scalar)
+            : null;
     }
 
     private bool TryParseRangeReference(out string sheetName, out CellRange range)

@@ -12,6 +12,7 @@ internal enum FormulaTokenKind
     Divide,
     Power,
     Percent,
+    Ampersand,
     Equal,
     NotEqual,
     Less,
@@ -205,6 +206,10 @@ internal static class FormulaLexer
                     tokens.Add(new FormulaToken(FormulaTokenKind.Percent, "%"));
                     i++;
                     continue;
+                case '&':
+                    tokens.Add(new FormulaToken(FormulaTokenKind.Ampersand, "&"));
+                    i++;
+                    continue;
                 case '=':
                     tokens.Add(new FormulaToken(FormulaTokenKind.Equal, "="));
                     i++;
@@ -243,7 +248,7 @@ internal static class FormulaLexer
                 continue;
             }
 
-            // Unsupported token character (e.g., '&' string concat or '#' error literal) -> abort cleanly.
+            // Unsupported token character (e.g., '#' error literal) -> abort cleanly.
             return null;
         }
 

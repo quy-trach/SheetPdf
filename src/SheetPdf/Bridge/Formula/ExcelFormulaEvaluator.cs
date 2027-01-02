@@ -1,4 +1,3 @@
-using System.Globalization;
 using SheetPdf.OpenXml;
 
 namespace SheetPdf.Bridge;
@@ -18,7 +17,7 @@ internal sealed class ExcelFormulaEvaluator
     private readonly WorkbookStructure _workbook;
     private readonly Dictionary<string, WorksheetDescriptor> _sheetsByName;
     private readonly Dictionary<string, Dictionary<CellAddress, ParsedCell>> _cellsBySheet = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<(string SheetName, CellAddress Address), double?> _cache = [];
+    private readonly Dictionary<(string SheetName, CellAddress Address), FormulaValue?> _cache = [];
     private readonly HashSet<(string SheetName, CellAddress Address)> _evaluating = [];
 
     public ExcelFormulaEvaluator(WorkbookStructure workbook)
@@ -33,6 +32,19 @@ internal sealed class ExcelFormulaEvaluator
     }
 
     public double? TryEvaluate(WorksheetDescriptor worksheet, CellAddress address)
+    {
+        FormulaValue? value = TryEvaluateValue(worksheet, address);
+        if (value is { } evaluated &&
+            evaluated.Kind is FormulaValueKind.Number or FormulaValueKind.Boolean &&
+            evaluated.TryGetNumber(out double number))
+        {
+            return number;
+        }
+
+        return null;
+    }
+
+    public FormulaValue? TryEvaluateValue(WorksheetDescriptor worksheet, CellAddress address)
     {
         ArgumentNullException.ThrowIfNull(worksheet);
         return EvaluateCell(worksheet.Name, address, depth: 0);
@@ -67,8 +79,8 @@ internal sealed class ExcelFormulaEvaluator
 
         if (!string.IsNullOrWhiteSpace(cell.Formula))
         {
-            double? evaluated = EvaluateCell(sheetName, address, depth + 1);
-            return evaluated.HasValue || !string.IsNullOrEmpty(cell.RawText);
+            FormulaValue? evaluated = EvaluateCell(sheetName, address, depth + 1);
+            return evaluated is { Kind: not FormulaValueKind.Empty } || !string.IsNullOrEmpty(cell.RawText);
         }
 
         return cell.Kind switch
@@ -89,7 +101,10 @@ internal sealed class ExcelFormulaEvaluator
 
         if (!string.IsNullOrWhiteSpace(cell.Formula))
         {
-            return EvaluateCell(sheetName, address, depth + 1);
+            FormulaValue? evaluated = EvaluateCell(sheetName, address, depth + 1);
+            return evaluated is { Kind: FormulaValueKind.Number } numVal && numVal.TryGetNumber(out double num)
+                ? num
+                : null;
         }
 
         return cell.Kind is OpenXmlCellKind.Number or OpenXmlCellKind.DateTime
@@ -97,14 +112,13 @@ internal sealed class ExcelFormulaEvaluator
             : null;
     }
 
-    internal double? GetCellNumericForScalarRef(string sheetName, CellAddress address, int depth)
+    internal FormulaValue? GetCellValueForScalarRef(string sheetName, CellAddress address, int depth)
     {
         Dictionary<CellAddress, ParsedCell> cells = GetSheetCells(sheetName);
         if (!cells.TryGetValue(address, out ParsedCell? cell) ||
             (cell.Kind == OpenXmlCellKind.Empty && string.IsNullOrWhiteSpace(cell.Formula)))
         {
-            // Blank cells evaluate to 0 in scalar Excel arithmetic (e.g., =A1*B1).
-            return 0.0;
+            return FormulaValue.Empty;
         }
 
         if (!string.IsNullOrWhiteSpace(cell.Formula))
@@ -112,26 +126,18 @@ internal sealed class ExcelFormulaEvaluator
             return EvaluateCell(sheetName, address, depth + 1);
         }
 
-        if (cell.Kind is OpenXmlCellKind.Number or OpenXmlCellKind.DateTime && cell.NumericValue.HasValue)
-        {
-            return cell.NumericValue.Value;
-        }
-
-        if (cell.Kind == OpenXmlCellKind.Boolean && cell.BooleanValue.HasValue)
-        {
-            return cell.BooleanValue.Value ? 1.0 : 0.0;
-        }
-
-        if (cell.Kind == OpenXmlCellKind.Text &&
-            double.TryParse(cell.RawText.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedTextNum))
-        {
-            return parsedTextNum;
-        }
-
-        return null;
+        return ExtractLiteralCellValue(cell);
     }
 
-    private double? EvaluateCell(string sheetName, CellAddress address, int depth)
+    internal double? GetCellNumericForScalarRef(string sheetName, CellAddress address, int depth)
+    {
+        FormulaValue? value = GetCellValueForScalarRef(sheetName, address, depth);
+        return value is { } evaluated && evaluated.TryGetNumber(out double number)
+            ? number
+            : null;
+    }
+
+    private FormulaValue? EvaluateCell(string sheetName, CellAddress address, int depth)
     {
         if (depth > MaxRecursionDepth)
         {
@@ -140,7 +146,7 @@ internal sealed class ExcelFormulaEvaluator
 
         // Normalize sheet name casing in the cache key so "Sheet1" and "SHEET1" share one entry.
         (string SheetName, CellAddress Address) key = (sheetName.ToUpperInvariant(), address);
-        if (_cache.TryGetValue(key, out double? cached))
+        if (_cache.TryGetValue(key, out FormulaValue? cached))
         {
             return cached;
         }
@@ -156,34 +162,26 @@ internal sealed class ExcelFormulaEvaluator
             Dictionary<CellAddress, ParsedCell> sheetCells = GetSheetCells(sheetName);
             if (!sheetCells.TryGetValue(address, out ParsedCell? cell))
             {
-                _cache[key] = null;
-                return null;
+                _cache[key] = FormulaValue.Empty;
+                return FormulaValue.Empty;
             }
 
-            double? result;
+            FormulaValue? result;
             if (!string.IsNullOrWhiteSpace(cell.Formula))
             {
                 result = EvaluateFormulaExpression(sheetName, cell.Formula, depth + 1);
-                if (!result.HasValue && cell.NumericValue.HasValue && double.IsFinite(cell.NumericValue.Value))
+                if (!result.HasValue)
                 {
-                    // Fallback to Excel's cached <v> for unsupported formulas (e.g., VLOOKUP/XLOOKUP).
-                    result = cell.NumericValue.Value;
+                    // Fallback to Excel's cached XML value for unsupported formulas (e.g., VLOOKUP/XLOOKUP).
+                    result = ExtractCachedFormulaFallback(cell);
                 }
-            }
-            else if (cell.Kind is OpenXmlCellKind.Number or OpenXmlCellKind.DateTime && cell.NumericValue.HasValue)
-            {
-                result = cell.NumericValue.Value;
-            }
-            else if (cell.Kind == OpenXmlCellKind.Boolean && cell.BooleanValue.HasValue)
-            {
-                result = cell.BooleanValue.Value ? 1.0 : 0.0;
             }
             else
             {
-                result = null;
+                result = ExtractLiteralCellValue(cell);
             }
 
-            if (result.HasValue && !double.IsFinite(result.Value))
+            if (result is { Kind: FormulaValueKind.Number } numResult && !double.IsFinite(numResult.NumberValue))
             {
                 result = null;
             }
@@ -197,7 +195,54 @@ internal sealed class ExcelFormulaEvaluator
         }
     }
 
-    private double? EvaluateFormulaExpression(string currentSheetName, string formula, int depth)
+    private static FormulaValue? ExtractLiteralCellValue(ParsedCell cell)
+    {
+        if (cell.Kind is OpenXmlCellKind.Number or OpenXmlCellKind.DateTime &&
+            cell.NumericValue.HasValue &&
+            double.IsFinite(cell.NumericValue.Value))
+        {
+            return FormulaValue.FromNumber(cell.NumericValue.Value);
+        }
+
+        if (cell.Kind == OpenXmlCellKind.Boolean && cell.BooleanValue.HasValue)
+        {
+            return FormulaValue.FromBoolean(cell.BooleanValue.Value);
+        }
+
+        if (cell.Kind == OpenXmlCellKind.Text)
+        {
+            return FormulaValue.FromText(cell.RawText);
+        }
+
+        if (cell.Kind == OpenXmlCellKind.Empty)
+        {
+            return FormulaValue.Empty;
+        }
+
+        return null;
+    }
+
+    private static FormulaValue? ExtractCachedFormulaFallback(ParsedCell cell)
+    {
+        if (cell.NumericValue.HasValue && double.IsFinite(cell.NumericValue.Value))
+        {
+            return FormulaValue.FromNumber(cell.NumericValue.Value);
+        }
+
+        if (cell.Kind == OpenXmlCellKind.Boolean && cell.BooleanValue.HasValue)
+        {
+            return FormulaValue.FromBoolean(cell.BooleanValue.Value);
+        }
+
+        if (cell.Kind == OpenXmlCellKind.Text && !string.IsNullOrEmpty(cell.RawText))
+        {
+            return FormulaValue.FromText(cell.RawText);
+        }
+
+        return null;
+    }
+
+    private FormulaValue? EvaluateFormulaExpression(string currentSheetName, string formula, int depth)
     {
         if (depth > MaxRecursionDepth || string.IsNullOrWhiteSpace(formula))
         {
@@ -222,8 +267,13 @@ internal sealed class ExcelFormulaEvaluator
         }
 
         FormulaParser parser = new(this, currentSheetName, tokens, depth);
-        double? value = parser.ParseExpression();
-        if (!parser.IsAtEnd || !value.HasValue || !double.IsFinite(value.Value))
+        FormulaValue? value = parser.ParseExpression();
+        if (!parser.IsAtEnd || !value.HasValue)
+        {
+            return null;
+        }
+
+        if (value.Value.Kind == FormulaValueKind.Number && !double.IsFinite(value.Value.NumberValue))
         {
             return null;
         }

@@ -1,0 +1,227 @@
+using System.IO.Compression;
+using System.Text;
+using SheetPdf.Bridge;
+using SheetPdf.OpenXml;
+
+namespace SheetPdf.Tests;
+
+public sealed class FormulaEvaluatorTests
+{
+    [Fact]
+    public void FormulaValue_TryGetNumber_FollowsExcelScalarCoercionRules()
+    {
+        Assert.True(FormulaValue.Empty.TryGetNumber(out double emptyNum));
+        Assert.Equal(0.0, emptyNum);
+
+        Assert.True(FormulaValue.FromBoolean(true).TryGetNumber(out double trueNum));
+        Assert.Equal(1.0, trueNum);
+
+        Assert.True(FormulaValue.FromBoolean(false).TryGetNumber(out double falseNum));
+        Assert.Equal(0.0, falseNum);
+
+        Assert.True(FormulaValue.FromText(" 12.5 ").TryGetNumber(out double parsedNum));
+        Assert.Equal(12.5, parsedNum);
+
+        Assert.False(FormulaValue.FromText("OK").TryGetNumber(out _));
+        Assert.False(FormulaValue.FromNumber(double.NaN).TryGetNumber(out _));
+    }
+
+    [Fact]
+    public void FormulaValue_TryGetBool_FollowsExcelIfConditionRules()
+    {
+        Assert.True(FormulaValue.FromBoolean(true).TryGetBool(out bool bTrue));
+        Assert.True(bTrue);
+
+        Assert.True(FormulaValue.FromNumber(2.5).TryGetBool(out bool numTrue));
+        Assert.True(numTrue);
+
+        Assert.True(FormulaValue.FromNumber(0.0).TryGetBool(out bool numFalse));
+        Assert.False(numFalse);
+
+        Assert.True(FormulaValue.Empty.TryGetBool(out bool emptyFalse));
+        Assert.False(emptyFalse);
+
+        // Excel rejects text strings inside IF() logical conditions.
+        Assert.False(FormulaValue.FromText("TRUE").TryGetBool(out _));
+    }
+
+    [Fact]
+    public void FormulaValue_AsText_FormatsAllKindsWithInvariantCulture()
+    {
+        Assert.Equal(string.Empty, FormulaValue.Empty.AsText());
+        Assert.Equal("TRUE", FormulaValue.FromBoolean(true).AsText());
+        Assert.Equal("FALSE", FormulaValue.FromBoolean(false).AsText());
+        Assert.Equal("1234.5", FormulaValue.FromNumber(1234.5).AsText());
+        Assert.Equal("Approved", FormulaValue.FromText("Approved").AsText());
+    }
+
+    [Fact]
+    public void TryEvaluateValue_ReturnsTypedNumberTextBooleanEmptyAndFormulaResults()
+    {
+        string rowsXml = """
+            <row r="1">
+              <c r="A1"><v>42.5</v></c>
+              <c r="B1" t="inlineStr"><is><t>Approved</t></is></c>
+              <c r="C1" t="b"><v>1</v></c>
+              <c r="D1"><f>A1*2</f></c>
+              <c r="E1" t="str"><f>VLOOKUP(A1,A1:B1,2,FALSE)</f><v>Cached Text</v></c>
+            </row>
+            """;
+
+        using MemoryStream ms = CreateSingleSheetWorkbook(rowsXml);
+        WorkbookStructure wb = WorkbookStructure.Load(XlsxPackage.Load(ms));
+        WorksheetDescriptor sheet = wb.GetWorksheet("Sheet1");
+        ExcelFormulaEvaluator eval = new(wb);
+
+        FormulaValue? num = eval.TryEvaluateValue(sheet, CellAddress.Parse("A1"));
+        Assert.Equal(FormulaValueKind.Number, num?.Kind);
+        Assert.Equal(42.5, num?.NumberValue);
+
+        FormulaValue? text = eval.TryEvaluateValue(sheet, CellAddress.Parse("B1"));
+        Assert.Equal(FormulaValueKind.Text, text?.Kind);
+        Assert.Equal("Approved", text?.TextValue);
+        Assert.Null(eval.TryEvaluate(sheet, CellAddress.Parse("B1")));
+
+        FormulaValue? flag = eval.TryEvaluateValue(sheet, CellAddress.Parse("C1"));
+        Assert.Equal(FormulaValueKind.Boolean, flag?.Kind);
+        Assert.True(flag?.BoolValue);
+        Assert.Equal(1.0, eval.TryEvaluate(sheet, CellAddress.Parse("C1")));
+
+        FormulaValue? formulaNum = eval.TryEvaluateValue(sheet, CellAddress.Parse("D1"));
+        Assert.Equal(FormulaValueKind.Number, formulaNum?.Kind);
+        Assert.Equal(85.0, formulaNum?.NumberValue);
+
+        FormulaValue? cachedFallback = eval.TryEvaluateValue(sheet, CellAddress.Parse("E1"));
+        Assert.Equal(FormulaValueKind.Text, cachedFallback?.Kind);
+        Assert.Equal("Cached Text", cachedFallback?.TextValue);
+
+        FormulaValue? missing = eval.TryEvaluateValue(sheet, CellAddress.Parse("Z9"));
+        Assert.Equal(FormulaValueKind.Empty, missing?.Kind);
+    }
+
+    [Fact]
+    public void FormulaParser_EvaluatesStringIf_IfError_CaseInsensitiveComparison_AndConcatenation()
+    {
+        string rowsXml = """
+            <row r="1">
+              <c r="A1"><v>150</v></c>
+              <c r="B1" t="inlineStr"><is><t>Approved</t></is></c>
+              <c r="C1"><v>0</v></c>
+            </row>
+            <row r="2">
+              <c r="A2"><f>IF(A1&gt;0,"OK","No")</f></c>
+              <c r="B2"><f>IF(C1&gt;0,"OK","No")</f></c>
+              <c r="C2"><f>IFERROR(10/C1,"N/A")</f></c>
+              <c r="D2"><f>IF(B1="approved","Yes","No")</f></c>
+              <c r="E2"><f>B1&amp;" - "&amp;A1</f></c>
+              <c r="F2"><f>10+5&amp;" items"</f></c>
+              <c r="G2"><f>IF(Z9="","Blank","Filled")</f></c>
+              <c r="H2"><f>IF(C1&gt;0,"OnlyTrue")</f></c>
+            </row>
+            """;
+
+        using MemoryStream ms = CreateSingleSheetWorkbook(rowsXml);
+        WorkbookStructure wb = WorkbookStructure.Load(XlsxPackage.Load(ms));
+        WorksheetDescriptor sheet = wb.GetWorksheet("Sheet1");
+        ExcelFormulaEvaluator eval = new(wb);
+
+        Assert.Equal("OK", eval.TryEvaluateValue(sheet, CellAddress.Parse("A2"))?.TextValue);
+        Assert.Equal("No", eval.TryEvaluateValue(sheet, CellAddress.Parse("B2"))?.TextValue);
+        Assert.Equal("N/A", eval.TryEvaluateValue(sheet, CellAddress.Parse("C2"))?.TextValue);
+        Assert.Equal("Yes", eval.TryEvaluateValue(sheet, CellAddress.Parse("D2"))?.TextValue);
+        Assert.Equal("Approved - 150", eval.TryEvaluateValue(sheet, CellAddress.Parse("E2"))?.TextValue);
+        Assert.Equal("15 items", eval.TryEvaluateValue(sheet, CellAddress.Parse("F2"))?.TextValue);
+        Assert.Equal("Blank", eval.TryEvaluateValue(sheet, CellAddress.Parse("G2"))?.TextValue);
+
+        FormulaValue? twoArgFalse = eval.TryEvaluateValue(sheet, CellAddress.Parse("H2"));
+        Assert.Equal(FormulaValueKind.Boolean, twoArgFalse?.Kind);
+        Assert.False(twoArgFalse?.BoolValue);
+    }
+
+    [Fact]
+    public void ExcelToPdfConverter_RendersEvaluatedStringAndBooleanFormulasWithoutCachedXmlValues()
+    {
+        string rowsXml = """
+            <row r="1">
+              <c r="A1"><v>150</v></c>
+              <c r="B1" t="inlineStr"><is><t>Approved</t></is></c>
+              <c r="C1"><v>0</v></c>
+            </row>
+            <row r="2">
+              <c r="A2"><f>IF(A1&gt;100,"PASS","FAIL")</f></c>
+              <c r="B2"><f>IFERROR(10/C1,"N/A")</f></c>
+              <c r="C2"><f>B1&amp;" - "&amp;A1</f></c>
+              <c r="D2"><f>A1&gt;100</f></c>
+            </row>
+            """;
+
+        using MemoryStream ms = CreateSingleSheetWorkbook(rowsXml);
+        PdfDocument doc = ExcelToPdfConverter.ConvertToDocument(ms.ToArray(), new PdfExportOptions
+        {
+            Fonts = new FontRegistry(),
+            EvaluateFormulas = true
+        });
+        doc.CompressStreams = false;
+
+        string rawPdf = Encoding.Latin1.GetString(doc.ToBytes());
+        Assert.Contains("(PASS)", rawPdf, StringComparison.Ordinal);
+        Assert.Contains("(N/A)", rawPdf, StringComparison.Ordinal);
+        Assert.Contains("(Approved - 150)", rawPdf, StringComparison.Ordinal);
+        Assert.Contains("(TRUE)", rawPdf, StringComparison.Ordinal);
+    }
+
+    private static MemoryStream CreateSingleSheetWorkbook(string sheetDataRowsXml)
+    {
+        MemoryStream ms = new();
+        using (ZipArchive zip = new(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            WriteZipEntry(zip, "[Content_Types].xml", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                  <Default Extension="xml" ContentType="application/xml"/>
+                  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+                  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                </Types>
+                """);
+
+            WriteZipEntry(zip, "_rels/.rels", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+                </Relationships>
+                """);
+
+            WriteZipEntry(zip, "xl/workbook.xml", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                  <sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>
+                </workbook>
+                """);
+
+            WriteZipEntry(zip, "xl/_rels/workbook.xml.rels", """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+                </Relationships>
+                """);
+
+            WriteZipEntry(zip, "xl/worksheets/sheet1.xml", $"""
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <sheetData>{sheetDataRowsXml}</sheetData>
+                </worksheet>
+                """);
+        }
+
+        ms.Position = 0;
+        return ms;
+    }
+
+    private static void WriteZipEntry(ZipArchive zip, string path, string content)
+    {
+        ZipArchiveEntry entry = zip.CreateEntry(path);
+        using StreamWriter writer = new(entry.Open(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        writer.Write(content);
+    }
+}

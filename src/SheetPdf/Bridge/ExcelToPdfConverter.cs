@@ -97,11 +97,11 @@ public static class ExcelToPdfConverter
         PdfExportOptions effectiveOptions = options ?? new PdfExportOptions();
         WorkbookStructure workbook = WorkbookStructure.Load(package);
 
-        Func<WorksheetDescriptor, CellAddress, double?>? formulaResolver = null;
+        Func<WorksheetDescriptor, CellAddress, FormulaValue?>? formulaResolver = null;
         if (effectiveOptions.EvaluateFormulas)
         {
             ExcelFormulaEvaluator evaluator = new(workbook);
-            formulaResolver = evaluator.TryEvaluate;
+            formulaResolver = evaluator.TryEvaluateValue;
         }
 
         return ExcelWorksheetPdfRenderer.Render(workbook, effectiveOptions, formulaResolver);
